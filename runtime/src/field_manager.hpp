@@ -19,7 +19,7 @@ namespace psum_runtime {
     template <typename Universe>
     class field_manager {
     public:
-        using status = manager_status_of<200>;   // the field segment
+        using status = psum_status;
         using family = field_family<Universe>;
 
         // which window does a family member belong to?
@@ -30,20 +30,22 @@ namespace psum_runtime {
         template <typename T>
         struct is_device_field : std::bool_constant<!is_host_field<T>::value> {};
 
-        field_manager(serialization::object_manager& mng, sycl::queue& q, grid_manager<Universe>& grids, last_failure& last)
-            : q_(q), grids_(grids), fields_(mng, &last, 200) {}
+        field_manager(serialization::object_manager& mng, sycl::queue& q, grid_manager<Universe>& grids)
+            : q_(q), grids_(grids), fields_(mng, "field") {}
 
+        // what the field family says of `code` about the object `name` (family_manager::report)
+        status report(failure& f, int code, const char* info) const { return fields_.report(f, code, info); }
         // ---------------- query / access ----------------
 
         bool exists(const char* name) const { return fields_.exists(name); }
 
         template <typename F>
-        status dispatch_field(const char* name, F&& fn) {
-            return fields_.template dispatch_if<is_device_field>(name, status(st_missing), std::forward<F>(fn));
+        status dispatch_field(const char* name, failure& f, F&& fn) {
+            return fields_.template dispatch_if<is_device_field>(name, f, std::forward<F>(fn));
         }
         template <typename F>
-        status dispatch_host_field(const char* name, F&& fn) {
-            return fields_.template dispatch_if<is_host_field>(name, status(st_missing), std::forward<F>(fn));
+        status dispatch_host_field(const char* name, failure& f, F&& fn) {
+            return fields_.template dispatch_if<is_host_field>(name, f, std::forward<F>(fn));
         }
 
         // ---------------- descriptor interface ----------------
@@ -51,26 +53,29 @@ namespace psum_runtime {
         bool desc_get(const char* name, psum_obj_field_desc* out) const {
             return fields_.desc_get(name, out);
         }
-        status check(const psum_obj_field_desc& d) const { return status(fields_.check(d)); }
+        status check(const psum_obj_field_desc& d) const { return fields_.check(d); }
 
-        status create(psum_obj_field_desc* d, const char* grid_name) {
-            if (!d || !d->name || !grid_name) return st_bad_arg;
+        status create(failure& f, psum_obj_field_desc* d, const char* grid_name) {
+            if (!d || !d->name || !grid_name) return report(f, PSUM_ERR_ARG, "d, d.name or grid_name");
             psum_obj_grid_desc g = {};
-            if (!grids_.desc_get(grid_name, &g)) return status(psum_code(PSUM_ERR_NOT_FOUND, PSUM_SEGMENT_GRID));   // the grid is the one missing
-            if (d->dim != 0 && d->dim != g.dim) return st_bad_arg;
+            if (!grids_.desc_get(grid_name, &g)) {
+                // the grid is the one missing: said by the grid family, with its name
+                return grids_.report(f, PSUM_ERR_NOT_FOUND, grid_name);
+            }
+            if (d->dim != 0 && d->dim != g.dim) return report(f, PSUM_ERR_ARG, d->name);
             d->dim = g.dim;                       // the grid decides the rest
             for (int i = 0; i < g.dim; i++) {
                 d->lower[i] = g.lower[i];
                 d->upper[i] = g.upper[i];
                 d->node_counts[i] = g.node_count[i] + 1;
             }
-            return status(fields_.create(d,
+            return fields_.create(f, d,
                 // resolver handed to the protocol: the grid of the given dim
                 [&](auto dim_constant) -> auto& {
                     constexpr int N = decltype(dim_constant)::value;
                     return grids_.template get<N>(grid_name);
                 },
-                q_));
+                q_);
         }
 
     private:

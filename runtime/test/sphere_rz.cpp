@@ -1,6 +1,7 @@
 // 2d axisymmetric charge-cloud expansion on the C runtime
 #include "psum_runtime_api.h"
 #include <cmath>
+#include <cstdlib>
 #include <random>
 #include <string>
 
@@ -26,34 +27,36 @@ int main(int argc, char** argv) {
                        robin ? PSUM_BC_ROBIN : PSUM_BC_DIRICHLET,
                        robin ? PSUM_BC_ROBIN : PSUM_BC_DIRICHLET};
     const double robin_center[2] = {0.0, 0.0};
-    { psum_opt_poisson_desc d = { .solver_kind=PSUM_POISSON_2D_AXISYMMETRIC, .bc_kinds=bc, .robin_center=robin ? robin_center : NULL, .grid="g", .backend="sycl_multigrid_gpu", .options="I 65 J 33 K 1 depth 3 max_cycles 100 pre_relax 4 post_relax 2", .epsilon=8.854e-12 };
+    { psum_opt_poisson_desc d = { .solver_kind=PSUM_POISSON_2D_AXISYMMETRIC, .bc_kinds=bc, .robin_center=robin ? robin_center : NULL, .grid="g", .backend="native", .options=NULL, .epsilon=8.854e-12 };
       psum_engine_poisson_init(eng, &d); }
-    psum_engine_poisson_bc_value(eng, PSUM_POISSON_2D_AXISYMMETRIC, 0, 0.0);
-    psum_engine_poisson_bc_value(eng, PSUM_POISSON_2D_AXISYMMETRIC, 2, 0.0);
-    psum_engine_poisson_bc_value(eng, PSUM_POISSON_2D_AXISYMMETRIC, 3, 0.0);
+    psum_engine_poisson_set_bc_value(eng, PSUM_POISSON_2D_AXISYMMETRIC, 0, 0.0);
+    psum_engine_poisson_set_bc_value(eng, PSUM_POISSON_2D_AXISYMMETRIC, 2, 0.0);
+    psum_engine_poisson_set_bc_value(eng, PSUM_POISSON_2D_AXISYMMETRIC, 3, 0.0);
     { psum_obj_species_desc d = { .name="cloud", .dim=3, .has_global_mass=0, .global_mass=0, .has_global_charge=0, .global_charge=0, .has_global_weight=0, .global_weight=0 }; psum_engine_particles_create(eng, &d); }
 
     std::mt19937_64 rng(20261118);
     std::uniform_real_distribution<double> u(-r0, r0);
+    
+    static double pos[3 * Np], vel[3 * Np];
     int made = 0;
     while (made < Np) {
         double x = u(rng), y = u(rng), z = u(rng);
         if (x * x + y * y + z * z > r0 * r0) continue;
-        double p[3] = {x, y, z}, v[3] = {0, 0, 0};
-        psum_engine_particles_append(eng, "cloud", p, v);
+        pos[3 * made] = x, pos[3 * made + 1] = y, pos[3 * made + 2] = z;
         made++;
     }
+    psum_engine_particles_append_n(eng, "cloud", Np, pos, vel);
 
     for (int step = 0; step < steps; step++) {
-        psum_engine_field_zero(eng, "U");
+        psum_engine_field_set_zero(eng, "U");
         { psum_opt_deposit_desc d = { .species="cloud", .field="U", .e_id=PSUM_E_DIRECT_AXISYM, .weight=qi }; psum_engine_deposit(eng, &d); }
         psum_engine_deposit_to_density(eng, "U", PSUM_GEOMETRY_AXISYMMETRIC, eps_lib);
         psum_engine_poisson_solve_d(eng, PSUM_POISSON_2D_AXISYMMETRIC, "U", "phi");
-        { psum_opt_leapfrog_desc d = { .species="cloud", .e_field="phi", .e_id=PSUM_E_GRADIENT_AXISYM, .q_m=1.0, .dt=dt, .deposit_field="U", .deposit_weight=0.0 }; psum_engine_leapfrog(eng, &d); }
+        { psum_opt_leapfrog_desc d = { .species="cloud", .e_field="phi", .e_id=PSUM_E_GRADIENT_AXISYM, .dt=dt, .deposit_field="U", .q_m=1.0, .deposit_weight=0.0 }; psum_engine_leapfrog(eng, &d); }
     }
 
-    psum_engine_species_save_mas(eng, "cloud", "/tmp/opencode/sphere_cloud.mas");
-    psum_engine_field_save_mas(eng, "phi", "/tmp/opencode/sphere_phi.mas");
+    psum_engine_species_save_mas(eng, "cloud", "sphere_cloud.mas");
+    psum_engine_field_save_mas(eng, "phi", "sphere_phi.mas");
     psum_engine_destroy(eng);
     return 0;
 }

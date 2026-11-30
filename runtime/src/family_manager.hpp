@@ -4,7 +4,7 @@
 #include <psum/psum.hpp>
 #include "family.hpp"
 #include "status.hpp"
-#include "last_failure.hpp"
+#include "failure.hpp"
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -25,44 +25,40 @@ namespace psum_runtime {
     // what a protocol's equal(real, d) reports
     enum class equality : int { same = 0, type_diff = 1, value_diff = 2 };
 
-    enum manager_status : int {
-        st_ok = PSUM_OK,
-        st_bad_arg = PSUM_ERR_ARG,
-        st_missing = PSUM_ERR_NOT_FOUND,
-        st_unsupported = PSUM_ERR_UNSUPPORTED,
-        st_overflow = PSUM_ERR_OVERFLOW,
-        // outcomes of a descriptor-driven create on an object that EXISTS
-        st_same = PSUM_ERR_EXISTS,                   // ...and matches the descriptor exactly
-        st_conflict_type = PSUM_ERR_CONFLICT_TYPE,   // ...but its TYPE invariants differ
-        st_conflict_value = PSUM_ERR_CONFLICT_VALUE  // ...TYPE invariants equal, VALUE invariants differ
-    };
-
-    template <int Segment>
-    struct manager_status_of {
-        int code;                                   // the code, complete
-        static constexpr int segment = Segment;
-        constexpr manager_status_of(manager_status base) : code(base ? int(base) - Segment : 0) {}
-        constexpr manager_status_of(int complete) : code(complete) {}
-        constexpr operator int() const { return code; }
-        // comparisons are made on base codes, against base codes
-        constexpr bool operator==(int b) const { return code == (b ? b - Segment : 0); }
-        constexpr bool operator!=(int b) const { return !(*this == b); }
-    };
 
     template <typename Family>
     class family_manager {
         serialization::object_manager& mng_;
-        last_failure* last_;     // the engine's last failure; may be null
-        const int segment_;
+        const char* const family_;     // the family name reported
 
-        // this manager's own verdict, written down with its segment
-        manager_status report(manager_status r, const char* name) const {
-            if (last_ && r != st_ok)
-                last_->write(psum_code(int(r), segment_), name);
-            return r;
+        // what a code means, in words; its name for one without words of its own
+        inline static const char* meaning_of(int code) {
+            switch (code) {
+                case PSUM_ERR_ARG: return "invalid argument";
+                case PSUM_ERR_NOT_FOUND: return "no such object";
+                case PSUM_ERR_UNSUPPORTED: return "no such type in this build";
+                case PSUM_ERR_OVERFLOW: return "capacity exceeded";
+                case PSUM_ERR_EXISTS: return "an identical object exists";
+                case PSUM_ERR_CONFLICT_TYPE: return "an object with other TYPE invariants exists";
+                case PSUM_ERR_CONFLICT_VALUE: return "an object with other VALUE invariants exists";
+                default: return psum_status_name(code);
+            }
         }
 
     public:
+
+        using status = psum_status;
+
+        status report(failure& f, int code, const char* name) const {
+            if (code == PSUM_OK)
+                return PSUM_OK;
+            const std::string about = std::string(" in ") + family_ + " about " + (name ? name : "(no name)");
+            if (f.code == PSUM_OK) // it was used to be no-failure but failed just now
+                return f.report(status(code), std::string(meaning_of(code)) + about);
+            else // an error has occured and a new error occured just now
+                return f.note("+ " + std::string(psum_status_name(code)) + about);
+        }
+
         using family = Family;                 // the protocol key
         using types = family_types_t<Family>;   // the entries
         static_assert(!std::is_same_v<types, type_list<>>, "a family manager needs at least one type");
@@ -76,9 +72,9 @@ namespace psum_runtime {
             return [] <typename... Ts> (type_list<Ts...>) { return sizeof...(Ts); }(types{});
         }();
 
-        // last: the engine's last failure (null: none); segment: the family's, see status.hpp
-        family_manager(serialization::object_manager& mng, last_failure* last, int segment)
-            : mng_(mng), last_(last), segment_(segment) {}
+        // family: the name the family goes by in its verdicts
+        family_manager(serialization::object_manager& mng, const char* family)
+            : mng_(mng), family_(family) {}
 
         // ---------------- query ----------------
         // does ANY type of the family manage an object under `name`?
@@ -107,18 +103,18 @@ namespace psum_runtime {
             return found;
         }
         // dispatch: run fn(obj) on the family member that exists under `name` and return its result.
-        template <typename R, typename F>
-        R dispatch(const char* name, R not_found, F&& fn) const {
-            R r = not_found;
-            if (find(name, [&](auto& obj, auto) { r = R(fn(obj)); })) return r;
-            if (last_ && int(r) != 0) last_->write(int(r), name);
-            return r;
+        template <typename F>
+        status dispatch(const char* name, failure& f, F&& fn) const {
+            if (!name) return report(f, PSUM_ERR_ARG, "name parameter");
+            status r = PSUM_ERR_NOT_FOUND;
+            find(name, [&](auto& obj, auto) { r = status(fn(obj)); });
+            return report(f, r, name);
         }
         // the same, restricted to the family members whose TYPE satisfies Pred<T>::value
-        template <template <typename> class Pred, typename R, typename F>
-        R dispatch_if(const char* name, R not_found, F&& fn) const {
-            if (!name) return not_found;
-            R r = not_found;
+        template <template <typename> class Pred, typename F>
+        status dispatch_if(const char* name, failure& f, F&& fn) const {
+            if (!name) return report(f, PSUM_ERR_ARG, "name parameter");
+            status r = PSUM_ERR_NOT_FOUND;
             bool done = false;
             [&] <typename... Ts> (type_list<Ts...>) {
                 ([&] {
@@ -127,14 +123,13 @@ namespace psum_runtime {
                     // compiled against a type it was not written for
                     if constexpr (Pred<member_t<Ts>>::value) {
                         if (done || !mng_.template contains<member_t<Ts>>(name)) return;
-                        r = R(fn(mng_.template obj<member_t<Ts>>(name)));
+                        r = status(fn(mng_.template obj<member_t<Ts>>(name)));
                         done = true;
                     }
                 }(), ...);
             }(types{});
-            if (done) return r;
-            if (last_ && int(r) != 0) last_->write(int(r), name);   // no member of the window under the name
-            return r;
+            if (done) return report(f, r, name);
+            return report(f, PSUM_ERR_NOT_FOUND, name);   // no member of the window under the name
         }
         // the object of EXACTLY type T under `name`; throws when the family does not hold it (never creates)
         template <typename T>
@@ -162,35 +157,35 @@ namespace psum_runtime {
         }
 
         // Authenticity of a descriptor against what the family holds:
-        //   st_missing        no object under that name
-        //   st_same           an object exists and matches d exactly
-        //   st_conflict_type  an object exists, its TYPE invariants differ
-        //   st_conflict_value TYPE invariants equal, VALUE invariants differ
+        //   PSUM_ERR_NOT_FOUND      no object under that name
+        //   PSUM_ERR_EXISTS         an object exists and matches d exactly
+        //   PSUM_ERR_CONFLICT_TYPE  an object exists, its TYPE invariants differ
+        //   PSUM_ERR_CONFLICT_VALUE TYPE invariants equal, VALUE invariants differ
         template <descriptor_of<Family> Desc>
-        manager_status check(const Desc& d) const {
+        status check(const Desc& d) const {
             using Protocol = desc_family_protocol<Desc, Family>;
             Desc real = {};
-            if (!desc_get(d.name, &real)) return st_missing;
+            if (!desc_get(d.name, &real)) return PSUM_ERR_NOT_FOUND;
             switch (Protocol::equal(real, d)) {
-                case equality::same:      return st_same;
-                case equality::type_diff: return st_conflict_type;
-                case equality::value_diff: return st_conflict_value;
+                case equality::same:      return PSUM_ERR_EXISTS;
+                case equality::type_diff: return PSUM_ERR_CONFLICT_TYPE;
+                case equality::value_diff: return PSUM_ERR_CONFLICT_VALUE;
             }
-            return st_conflict_type;
+            return PSUM_ERR_CONFLICT_TYPE;
         }
 
         // judge d, create through the family only when absent.
         //
-        // Returns the status of d AS PASSED IN: st_ok when it was created,
-        // st_same / st_conflict_* when an object already existed (d is made
+        // Returns the status of d AS PASSED IN: nothing (PSUM_OK) when it was created,
+        // PSUM_ERR_EXISTS / PSUM_ERR_CONFLICT_* when an object already existed (d is made
         // authentic in every case, so a conflicting caller can read back
         // what the real object is like).
         template <descriptor_of<Family> Desc, typename... Args>
-        manager_status create(Desc* d, Args&&... args) const {
+        status create(failure& f, Desc* d, Args&&... args) const {
             using Protocol = desc_family_protocol<Desc, Family>;
-            if (!d || !d->name) return report(st_bad_arg, nullptr);
-            const manager_status before = check(*d);
-            if (before == st_missing) {
+            if (!d || !d->name) return report(f, PSUM_ERR_ARG, "invalid d or d.name");
+            const status before = check(*d);
+            if (before == PSUM_ERR_NOT_FOUND) {
                 // the TYPE invariants pick the type: the protocol spells them
                 // as the family's key, and the family is looked up by it
                 const auto key = Protocol::key(*d);
@@ -203,12 +198,12 @@ namespace psum_runtime {
                         }
                     }(), ...);
                 }(types{});
-                if (!built) return report(st_unsupported, d->name);   // no such type in this build
+                if (!built) return report(f, PSUM_ERR_UNSUPPORTED, d->name);   // no such type in this build
                 desc_get(d->name, d);
-                return st_ok;
+                return PSUM_OK;
             }
             desc_get(d->name, d);   // d is now authentic
-            return report(before, d->name);
+            return report(f, int(before), d->name);
         }
 
     };

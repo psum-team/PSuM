@@ -31,7 +31,7 @@ namespace stl_loader {
             file.seekg(0);
             char header[1000] = {0};
             file.read(header, 1000);
-            std::string content(header);
+            std::string content(header, size_t(file.gcount()));
             if (content.find("facet") == std::string::npos && 
                 content.find("vertex") == std::string::npos) {
                 file.close();

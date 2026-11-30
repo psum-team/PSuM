@@ -9,6 +9,8 @@
 
 #include <psum/psum.hpp>
 #include "particle_operation.hpp"
+#include "status.hpp"
+#include <cmath>
 
 namespace psum_runtime {
 
@@ -62,6 +64,58 @@ namespace particle_operation_dispatch {
 
     template <typename Universe, int Dim>
     using particle_t = typename Universe::template particle<Dim>;
+
+    template <typename Particle>
+    struct constants {
+        double q_m = 0.0;                    // charge-to-mass ratio
+        double weight_charge = 0.0;          // macro-particle weight x charge
+        bool q_m_per_particle = false;       // read q/m off each particle
+        bool weight_charge_per_particle = false;
+
+        static constexpr bool own_q_m = Particle::template contains<pt::charge>()
+                                    && Particle::template contains<pt::mass>();
+        static constexpr bool own_weight_charge = Particle::template contains<pt::charge>()
+                                                  && Particle::template contains<pt::weight>();
+
+        template <typename P>
+        double q_m_of(const P& p) const {
+            if constexpr (own_q_m) {
+                if (q_m_per_particle)
+                    return psum::tag::get<pt::charge>(p) / psum::tag::get<pt::mass>(p);
+            }
+            return q_m;
+        }
+        template <typename P>
+        double weight_charge_of(const P& p) const {
+            if constexpr (own_weight_charge) {
+                if (weight_charge_per_particle)
+                    return psum::tag::get<pt::weight>(p) * psum::tag::get<pt::charge>(p);
+            }
+            return weight_charge;
+        }
+    };
+
+    // the strategy for q/m, and for weight x charge; false if there is no suitable strategy
+    template <typename Particle>
+    bool resolve_q_m(constants<Particle>& k, const auto& species, double given) {
+        k.q_m_per_particle = false;
+        if (!std::isnan(given)) k.q_m = given;
+        else if (species.global_charge && species.global_mass && *species.global_mass != 0.0)
+            k.q_m = *species.global_charge / *species.global_mass;
+        else if constexpr (constants<Particle>::own_q_m) k.q_m_per_particle = true;
+        else return false;
+        return true;
+    }
+    template <typename Particle>
+    bool resolve_weight_charge(constants<Particle>& k, const auto& species, double given) {
+        k.weight_charge_per_particle = false;
+        if (!std::isnan(given)) k.weight_charge = given;
+        else if (species.global_charge && species.global_weight)
+            k.weight_charge = *species.global_charge * *species.global_weight;
+        else if constexpr (constants<Particle>::own_weight_charge) k.weight_charge_per_particle = true;
+        else return false;
+        return true;
+    }
 
     // deposit gate, evaluated before the deposit call.
     // Auto-wrap universe — wrap the coordinate modulo span+del per grid dimension 
@@ -162,9 +216,8 @@ namespace particle_operation_dispatch {
     // plain x += v dt kernel runs (no gate: there is no grid to test).
     template <typename Universe, int Dim, typename Group>
     int drift_one(serialization::object_manager& mng, const char* species_name,
-                    Group& grp,
-                    int e_id, double dt,
-                    const char* deposit_name, double deposit_weight) {
+                    Group& grp, const constants<typename Group::value_type>& k,
+                    int e_id, double dt, const char* deposit_name) {
         using part_t = typename Group::value_type;
         auto& lv = leave_buffer_of<Universe, Dim>(mng, grp, species_name);
         auto run = [&](auto& df, bool want_dep) {
@@ -183,34 +236,34 @@ namespace particle_operation_dispatch {
                     if (want_dep &&                                               \
                         deposit_allowed<typename Group::validator, i, Universe, Dim>(p, bnd, &lv_acc))       \
                         particle_operation::deposit<e_strategy_at<i, Universe::e_order>>( \
-                            p, acc, deposit_weight);                              \
+                            p, acc, k.weight_charge_of(p));                              \
                 };                                                                \
             });                                                                   \
-            return 0;                                                             \
+            return PSUM_OK;                                                             \
         } else                                                                    \
-            return -2;
+            return PSUM_ERR_NOT_FOUND;
                 PSUM_PD_DRIFT_ARM(0) PSUM_PD_DRIFT_ARM(1)
                 PSUM_PD_DRIFT_ARM(2) PSUM_PD_DRIFT_ARM(3)
 #undef PSUM_PD_DRIFT_ARM
             }
-            return -2;
+            return PSUM_ERR_NOT_FOUND;
         };
-        if (deposit_name) {
-            auto on_gdim = [&](auto gdim_constant) {
+          if (deposit_name) {
+            constexpr int not_of_this_dim = 1;
+            auto on_gdim = [&](auto gdim_constant) -> int {
                 constexpr int GDim = decltype(gdim_constant)::value;
                 using dep_field_t = psum::field::device_field<
                     GDim, psum::field::var_loc::nodeCentered, double, 1>;
-                if (!mng.template contains<dep_field_t>(deposit_name))
-                    return -3;   // the named field is not this dim
+                if (!mng.template contains<dep_field_t>(deposit_name)) return not_of_this_dim;
                 auto& df = mng.template obj<dep_field_t>(deposit_name);
-                if (!df.has_grid()) return -1;
+                if (!df.has_grid()) return PSUM_ERR_ARG;
                 return run(df, true);
             };
             int r = on_gdim(std::integral_constant<int, 1>{});
-            if (r != -3) return r;
-            r = on_gdim(std::integral_constant<int, 2>{});
-            if (r != -3) return r;
-            return on_gdim(std::integral_constant<int, 3>{});
+            if (r == not_of_this_dim) r = on_gdim(std::integral_constant<int, 2>{});
+            if (r == not_of_this_dim) r = on_gdim(std::integral_constant<int, 3>{});
+            if (r == not_of_this_dim) return PSUM_ERR_NOT_FOUND;   // no field of the name, in any dimension
+            return r;
         }
         auto& dum = dummy_dep<Dim>(mng, grp.get_content().get_queue());
         return run(dum, false);
@@ -222,21 +275,20 @@ namespace particle_operation_dispatch {
     // the species; the caller holds the data and the accepted count)
     template <typename Universe, int Dim, typename Group, typename DField>
     int inject_batch(serialization::object_manager& mng, const char* species_name,
-                        Group& grp,
-                        DField& f, int e_id, size_t count,
-                        const double* pos, const double* vel,
-                        double weight, size_t* accepted) {
+                        Group& grp, DField& f,
+                        const constants<typename Group::value_type>& k,
+                        int e_id, size_t count, const double* pos, const double* vel, size_t* accepted) {
         using part_t = typename Group::value_type;
-        if (!f.has_grid() || !pos || !vel) return -1;
+        if (!f.has_grid() || !pos || !vel) return PSUM_ERR_ARG;
         const auto bnd = bounds_of(f.getGrid());
         sycl::queue q = f.getQueue();
         std::vector<part_t> cand;
         cand.reserve(count);
-        for (size_t k = 0; k < count; k++) {
-            part_t p;
+        for (size_t n = 0; n < count; n++) {
+            part_t p{};   // value-initialised: the properties a build binds start at 0
             for (int i = 0; i < Dim; i++) {
-                psum::tag::get<pt::position>(p)[i] = pos[k * Dim + i];
-                psum::tag::get<pt::velocity>(p)[i] = vel[k * Dim + i];
+                psum::tag::get<pt::position>(p)[i] = pos[n * Dim + i];
+                psum::tag::get<pt::velocity>(p)[i] = vel[n * Dim + i];
             }
             cand.push_back(std::move(p));
         }
@@ -256,20 +308,20 @@ namespace particle_operation_dispatch {
                     if (deposit_allowed<typename Group::validator, i, Universe, Dim>(p, bnd, nullptr)) {      \
                         k_acc.push_back(p);                                        \
                         particle_operation::deposit<e_strategy_at<i, Universe::e_order>>(        \
-                            p, f_acc, weight);                                     \
+                            p, f_acc, k.weight_charge_of(p));                                     \
                     }                                                              \
                 });                                                                \
             }).wait();                                                             \
             if (accepted) *accepted = keep.size();                                 \
             grp.template insert<false>(keep);                                      \
-            return 0;                                                              \
+            return PSUM_OK;                                                              \
         } else                                                                     \
-        return -2;
+        return PSUM_ERR_NOT_FOUND;
             PSUM_PD_INJECT_ARM(0) PSUM_PD_INJECT_ARM(1)
             PSUM_PD_INJECT_ARM(2) PSUM_PD_INJECT_ARM(3)
 #undef PSUM_PD_INJECT_ARM
         }
-        return -2;
+        return PSUM_ERR_NOT_FOUND;
     }
 
 #define PSUM_PD_E_ARM(i)                                                                    \
@@ -283,11 +335,11 @@ namespace particle_operation_dispatch {
             dep_field_t* dfp = nullptr;                                                     \
             if (deposit_name) {                                                             \
                 if (!mng.template contains<dep_field_t>(deposit_name))                      \
-                    return -1;                                                              \
+                    return PSUM_ERR_ARG;                                                              \
                 dfp = &mng.template obj<dep_field_t>(deposit_name);                         \
-                if (!dfp->has_grid()) return -1;                                            \
+                if (!dfp->has_grid()) return PSUM_ERR_ARG;                                            \
             } else if (!f.has_grid()) {                                                     \
-                return -1;                                                                  \
+                return PSUM_ERR_ARG;                                                                  \
             }                                                                               \
             const bool want_dep = dfp != nullptr;                                           \
             dep_field_t& dref = want_dep ? *dfp : dummy_dep<EField::Dimension>(mng, f.getQueue());    \
@@ -299,36 +351,36 @@ namespace particle_operation_dispatch {
                 auto lv_acc = lv.get_access(h);                                             \
                 return [=](part_t& p) {                                  \
                     particle_operation::leapfrog<e_strategy_at<i, Universe::e_order>>(                    \
-                        p, acc, q_m, dt);                                                   \
+                        p, acc, k.q_m_of(p), dt);                                                   \
                     if (deposit_allowed<typename Group::validator, i, Universe, Dim>(p, bnd, &lv_acc) && want_dep)          \
                         particle_operation::deposit<e_strategy_at<i, Universe::e_order>>(                 \
-                            p, d_acc, deposit_weight);                                      \
+                            p, d_acc, k.weight_charge_of(p));                                      \
                 };                                                                          \
             });                                                                             \
-            return 0;                                                                       \
+            return PSUM_OK;                                                                       \
         } else                                                                              \
-            return -2;
+            return PSUM_ERR_NOT_FOUND;
 
 
     // ---------- leapfrog: E-only kick + drift, runtime-fused deposit
     template <typename Universe, int Dim, typename Group, typename EField>
     int leapfrog_one(serialization::object_manager& mng, const char* species_name,
                         Group& grp,
-                        EField& f, int e_id, double q_m, double dt,
-                        const char* deposit_name, double deposit_weight) {
+                        EField& f, const constants<typename Group::value_type>& k,
+                        int e_id, double dt, const char* deposit_name) {
         using part_t = typename Group::value_type;
         switch (e_id) {
             PSUM_PD_E_ARM(0) PSUM_PD_E_ARM(1)
             PSUM_PD_E_ARM(2) PSUM_PD_E_ARM(3)
 #undef PSUM_PD_E_ARM
         }
-        return -2;
+        return PSUM_ERR_NOT_FOUND;
     }
 
 #define PSUM_PD_D_ARM(i)                                                                    \
     case i:                                                                                 \
         if constexpr (d_combo_ok<i, Dim, DField::Dimension, DField::QuantitySize>()) {      \
-            if (!f.has_grid()) return -1;                                                   \
+            if (!f.has_grid()) return PSUM_ERR_ARG;                                                   \
             const auto bnd = bounds_of(f.getGrid());                                        \
             auto& lv = leave_buffer_of<Universe, Dim>(mng, grp, species_name);               \
             grp.for_each([&](sycl::handler& h) {                                            \
@@ -337,56 +389,55 @@ namespace particle_operation_dispatch {
                 return [=](part_t& p) {                                  \
                     if (deposit_allowed<typename Group::validator, i, Universe, Dim>(p, bnd, &lv_acc))                      \
                         particle_operation::deposit<e_strategy_at<i, Universe::e_order>>(                 \
-                            p, acc, weight_charge);                                         \
+                            p, acc, k.weight_charge_of(p));                                         \
                 };                                                                          \
             });                                                                             \
-            return 0;                                                                       \
+            return PSUM_OK;                                                                       \
         } else                                                                              \
-            return -2;
+            return PSUM_ERR_NOT_FOUND;
 
     // ---------- standalone deposit onto a scalar field
     template <typename Universe, int Dim, typename Group, typename DField>
     int deposit_one(serialization::object_manager& mng, const char* species_name,
                     Group& grp,
-                    DField& f, int e_id, double weight_charge) {
+                    DField& f, const constants<typename Group::value_type>& k, int e_id) {
         using part_t = typename Group::value_type;
         switch (e_id) {
             PSUM_PD_D_ARM(0) PSUM_PD_D_ARM(1)
             PSUM_PD_D_ARM(2) PSUM_PD_D_ARM(3)
 #undef PSUM_PD_D_ARM
         }
-        return -2;
+        return PSUM_ERR_NOT_FOUND;
     }
 
 #define PSUM_PD_E2B_ARM(i)                                                                  \
     case i:                                                                                 \
         if constexpr (e_combo_ok<i, Dim, EField::Dimension, EField::QuantitySize>())        \
-            return boris_b_part<i, Universe, Dim, Group>(mng, species_name, grp, ef, bf, b_id,           \
-                                   q_m, dt, deposit_name, deposit_weight);                  \
+            return boris_b_part<i, Universe, Dim, Group>(mng, species_name, grp, ef, bf, k, b_id,           \
+                                                         dt, deposit_name);                            \
         else                                                                                \
-            return -2;
+            return PSUM_ERR_NOT_FOUND;
 
     template <int e_id_constant, typename Universe, int Dim, typename Group,
                 typename EField, typename BField>
     int boris_b_part(serialization::object_manager& mng, const char* species_name,
                         Group& grp,
-                        EField& ef, BField& bf, int b_id, double q_m, double dt,
-                        const char* deposit_name, double deposit_weight);
+                        EField& ef, BField& bf, const constants<typename Group::value_type>& k,
+                        int b_id, double dt, const char* deposit_name);
 
     // ---------- boris: E + B rotation push, runtime-fused deposit
     template <typename Universe, int Dim, typename Group, typename EField, typename BField>
     int boris_one(serialization::object_manager& mng, const char* species_name,
                     Group& grp,
-                    EField& ef, BField& bf, int e_id, int b_id,
-                    double q_m, double dt,
-                    const char* deposit_name, double deposit_weight) {
+                    EField& ef, BField& bf, const constants<typename Group::value_type>& k,
+                    int e_id, int b_id, double dt, const char* deposit_name) {
         using part_t = typename Group::value_type;
         switch (e_id) {
             PSUM_PD_E2B_ARM(0) PSUM_PD_E2B_ARM(1)
             PSUM_PD_E2B_ARM(2) PSUM_PD_E2B_ARM(3)
 #undef PSUM_PD_E2B_ARM
         }
-        return -2;
+        return PSUM_ERR_NOT_FOUND;
     }
 
 #define PSUM_PD_B_ARM(i)                                                                    \
@@ -399,11 +450,11 @@ namespace particle_operation_dispatch {
             dep_field_t* dfp = nullptr;                                                     \
             if (deposit_name) {                                                             \
                 if (!mng.template contains<dep_field_t>(deposit_name))                      \
-                    return -1;                                                              \
+                    return PSUM_ERR_ARG;                                                              \
                 dfp = &mng.template obj<dep_field_t>(deposit_name);                         \
-                if (!dfp->has_grid()) return -1;                                            \
+                if (!dfp->has_grid()) return PSUM_ERR_ARG;                                            \
             } else if (!ef.has_grid()) {                                                    \
-                return -1;                                                                  \
+                return PSUM_ERR_ARG;                                                                  \
             }                                                                               \
             const bool want_dep = dfp != nullptr;                                           \
             dep_field_t& dref = want_dep ? *dfp                                             \
@@ -419,30 +470,30 @@ namespace particle_operation_dispatch {
                     particle_operation::boris<push_strategy<                                              \
                         e_strategy_at<e_id_constant, Universe::e_order>,                    \
                         b_strategy_at<i, Universe::b_order>>>(                              \
-                        p, e_acc, b_acc, q_m, dt);                                          \
+                        p, e_acc, b_acc, k.q_m_of(p), dt);                                          \
                     if (deposit_allowed<typename Group::validator, e_id_constant, Universe, Dim>(p, bnd, &lv_acc) &&        \
                         want_dep)                                                           \
                         particle_operation::deposit<e_strategy_at<e_id_constant,                          \
                                                  Universe::e_order>>(                      \
-                            p, d_acc, deposit_weight);                                      \
+                            p, d_acc, k.weight_charge_of(p));                                      \
                 };                                                                          \
             });                                                                             \
-            return 0;                                                                       \
+            return PSUM_OK;                                                                       \
         } else                                                                              \
-            return -2;
+            return PSUM_ERR_NOT_FOUND;
 
     template <int e_id_constant, typename Universe, int Dim, typename Group,
                 typename EField, typename BField>
     int boris_b_part(serialization::object_manager& mng, const char* species_name,
                         Group& grp,
-                        EField& ef, BField& bf, int b_id, double q_m, double dt,
-                        const char* deposit_name, double deposit_weight) {
+                        EField& ef, BField& bf, const constants<typename Group::value_type>& k,
+                        int b_id, double dt, const char* deposit_name) {
         using part_t = typename Group::value_type;
         switch (b_id) {
             PSUM_PD_B_ARM(0) PSUM_PD_B_ARM(1)
 #undef PSUM_PD_B_ARM
         }
-        return -2;
+        return PSUM_ERR_NOT_FOUND;
     }
 
 } // namespace particle_operation_dispatch

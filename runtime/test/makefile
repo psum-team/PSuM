@@ -15,6 +15,10 @@ test_poisson: test_poisson_variant.cpp
 	./test_poisson
 	rm test_poisson
 
+test_body: test_body.cpp
+	$(ACPP) $(COMMON_FLAGS) $(INCLUDES) -o test_body test_body.cpp $(LIBS) $(LDFLAGS)
+	./test_body
+	rm test_body
 
 # ---------- physics cases (C interface + psumrt.so) ----------
 
@@ -27,9 +31,14 @@ sheath: sheath.cpp ../bin/psumrt.so
 sphere_rz: sphere_rz.cpp ../bin/psumrt.so
 	$(CXX) -o sphere_rz sphere_rz.cpp ../bin/psumrt.so -Wl,-rpath,$(abspath ../bin) -std=c++20 -O2 $(INCLUDES)
 
+# ---------- the C interface, checked against psumrt.so ----------
+
+test_errors: test_errors.cpp ../bin/psumrt.so
+	$(CXX) -o test_errors test_errors.cpp ../bin/psumrt.so -Wl,-rpath,$(abspath ../bin) -std=c++20 -O2 $(INCLUDES)
+
 # ---------- aggregate ----------
 
-check: tsi sheath sphere_rz test_push test_poisson
-	./tsi && ./sheath 2000 && ./sphere_rz
+check: tsi sheath sphere_rz test_push test_poisson test_body test_errors
+	./tsi && ./sheath 2000 && ./sphere_rz && ./test_errors
 
-.PHONY: check test_push test_poisson
+.PHONY: check test_push test_poisson test_body test_errors

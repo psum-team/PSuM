@@ -22,7 +22,7 @@
 [x] generic field/species manager
 [x] standard PIC deposit and push
 [x] basic poisson solver config
-[] generic poisson solver config
+[x] generic poisson solver config
 [] limited and practical material-set and generic particle boundary geometry
 [] limited and practical MCC module catalogue
 [] limited DSMC module catalogue
@@ -32,3 +32,4 @@
 [] callback function interface
 [] interface expansion convention
 [] runtime test system
+[] macros manager

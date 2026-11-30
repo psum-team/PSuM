@@ -132,9 +132,11 @@ public:
     fixed_boundary_list(const std::initializer_list<fixed_boundary<Dim>>& in) { set_related_boundaries(in); }
     fixed_boundary_list(){}
     inline void set_related_boundaries(const std::initializer_list<fixed_boundary<Dim>>& in) {
+        set_related_boundaries(std::vector<fixed_boundary<Dim>>(in));
+    }
+    inline void set_related_boundaries(std::vector<fixed_boundary<Dim>> tmp) {
         all_indexes_.clear();
         index_map_.clear();
-        std::vector<fixed_boundary<Dim>> tmp(in);
         std::vector<std::vector<size_t>> repeated_elements(tmp.size()); // boundary_idx -> repeated_elements
 
         // backward iteration: for the feature that the later ones cover the earlier ones

@@ -26,26 +26,29 @@ namespace psum_runtime {
     template <typename Universe>
     class field_operation {
         field_manager<Universe>& fields_;
-        using status = manager_status_of<200>;   // fields: the field segment
 
     public:
+        using status = psum_status;
+
+        static status null_argument(failure& fail, const char* which) { return fail.report(PSUM_ERR_ARG, std::string("a pointer argument that must not be null is: ") + which); }
+
         explicit field_operation(field_manager<Universe>& fields) : fields_(fields) {}
 
-        status fill_field(const char* name, double value) {
-            if (!name) return st_bad_arg;
-            return fields_.dispatch_field(name, [&](auto& f) {
+        status fill_field(failure& fail, const char* name, double value) {
+            if (!name) return null_argument(fail, "name");
+            return fields_.dispatch_field(name, fail, [&](auto& f) {
                 using F = std::remove_cvref_t<decltype(f)>;
                 if constexpr (F::QuantitySize == 1)
                     f.setConstant(typename F::Scalar(value));
                 else
                     f.setConstant(F::Value::Constant(typename F::Scalar(value)));
-                return st_ok;
+                return PSUM_OK;
             });
         }
 
-        status field_get_node(const char* name, const int* node_indices, double* value) {
-            if (!name || !node_indices || !value) return st_bad_arg;
-            return fields_.dispatch_field(name, [&](auto& f) {
+        status field_get_node(failure& fail, const char* name, const int* node_indices, double* value) {
+            if (!name || !node_indices || !value) return null_argument(fail, "name or node_indices or value");
+            return fields_.dispatch_field(name, fail, [&](auto& f) {
                 using F = std::remove_cvref_t<decltype(f)>;
                 std::array<int, F::Dimension> idx;
                 bool in_range = true;
@@ -53,7 +56,7 @@ namespace psum_runtime {
                     ((in_range = in_range && node_indices[D] >= 0 &&
                         node_indices[D] < f.getGrid().template numCells<D>() + 1), ...);
                 }(std::make_integer_sequence<int, F::Dimension>{});
-                if (!in_range) return st_bad_arg;
+                if (!in_range) return PSUM_ERR_ARG;
                 for (int d = 0; d < F::Dimension; d++) idx[d] = node_indices[d];
                 auto host = f.getContent().to_host();
                 size_t linear = f.getGrid().n2i({idx});
@@ -62,13 +65,13 @@ namespace psum_runtime {
                 else
                     for (int c = 0; c < F::QuantitySize; c++)
                         value[c] = double(host[linear][c]);
-                return st_ok;
+                return PSUM_OK;
             });
         }
 
-        status field_shape(const char* name, int* dim, int* node_counts, int* quantity_size, int* scalar_kind) {
-            if (!name || !dim || !node_counts || !quantity_size || !scalar_kind) return st_bad_arg;
-            return fields_.dispatch_field(name, [&](auto& f) {
+        status field_shape(failure& fail, const char* name, int* dim, int* node_counts, int* quantity_size, int* scalar_kind) {
+            if (!name || !dim || !node_counts || !quantity_size || !scalar_kind) return null_argument(fail, "name or dim or node_counts or quantity_size or scalar_kind");
+            return fields_.dispatch_field(name, fail, [&](auto& f) {
                 using F = std::remove_cvref_t<decltype(f)>;
                 *dim = F::Dimension;
                 [&]<int... D>(std::integer_sequence<int, D...>) {
@@ -76,32 +79,32 @@ namespace psum_runtime {
                 }(std::make_integer_sequence<int, F::Dimension>{});
                 *quantity_size = F::QuantitySize;
                 *scalar_kind = std::is_same_v<typename F::Scalar, float> ? 1 : 0;
-                return st_ok;
+                return PSUM_OK;
             });
         }
 
-        status host_field_fill(const char* name, double value) {
-            if (!name) return st_bad_arg;
-            return fields_.dispatch_host_field(name, [&](auto& f) {
+        status host_field_fill(failure& fail, const char* name, double value) {
+            if (!name) return null_argument(fail, "name");
+            return fields_.dispatch_host_field(name, fail, [&](auto& f) {
                 using F = std::remove_cvref_t<decltype(f)>;
                 if constexpr (F::QuantitySize == 1)
                     f.setConstant(typename F::Scalar(value));
                 else
                     f.setConstant(F::Value::Constant(typename F::Scalar(value)));
-                return st_ok;
+                return PSUM_OK;
             });
         }
 
-        status host_field_get_node(const char* name, const int* node_indices, double* value) {
-            if (!name || !node_indices || !value) return st_bad_arg;
-            return fields_.dispatch_host_field(name, [&](auto& f) {
+        status host_field_get_node(failure& fail, const char* name, const int* node_indices, double* value) {
+            if (!name || !node_indices || !value) return null_argument(fail, "name or node_indices or value");
+            return fields_.dispatch_host_field(name, fail, [&](auto& f) {
                 return host_get_node(f, node_indices, value);
             });
         }
 
-        status host_field_shape(const char* name, int* dim, int* node_counts, int* quantity_size, int* scalar_kind) {
-            if (!name || !dim || !node_counts || !quantity_size || !scalar_kind) return st_bad_arg;
-            return fields_.dispatch_host_field(name, [&](auto& f) {
+        status host_field_shape(failure& fail, const char* name, int* dim, int* node_counts, int* quantity_size, int* scalar_kind) {
+            if (!name || !dim || !node_counts || !quantity_size || !scalar_kind) return null_argument(fail, "name or dim or node_counts or quantity_size or scalar_kind");
+            return fields_.dispatch_host_field(name, fail, [&](auto& f) {
                 using F = std::remove_cvref_t<decltype(f)>;
                 *dim = F::Dimension;
                 [&]<int... D>(std::integer_sequence<int, D...>) {
@@ -109,37 +112,38 @@ namespace psum_runtime {
                 }(std::make_integer_sequence<int, F::Dimension>{});
                 *quantity_size = F::QuantitySize;
                 *scalar_kind = std::is_same_v<typename F::Scalar, float> ? 1 : 0;
-                return st_ok;
+                return PSUM_OK;
             });
         }
 
         // zeroing (cheaper name for fill(0), kept as its own port)
-        status zero_field(const char* name) {
-            if (!name) return st_bad_arg;
-            return fields_.dispatch_field(name, [&](auto& fld) { fld.setZero(); return st_ok; });
+        status zero_field(failure& fail, const char* name) {
+            if (!name) return null_argument(fail, "name");
+            return fields_.dispatch_field(name, fail, [&](auto& fld) { fld.setZero(); return PSUM_OK; });
         }
 
-        status host_zero_field(const char* name) {
-            if (!name) return st_bad_arg;
-            return fields_.dispatch_host_field(name, [&](auto& fld) {
+        status host_zero_field(failure& fail, const char* name) {
+            if (!name) return null_argument(fail, "name");
+            return fields_.dispatch_host_field(name, fail, [&](auto& fld) {
                 using F = std::remove_cvref_t<decltype(fld)>;
                 if constexpr (F::QuantitySize == 1)
                     fld.setConstant(typename F::Scalar(0));
                 else
                     fld.setConstant(F::Value::Constant(typename F::Scalar(0)));
-                return st_ok;
+                return PSUM_OK;
             });
         }
 
         // deposited charge -> density: multiplies by scale / cell measure.
-        status deposit_to_density(const char* name, int axisymmetric, double scale) {
-            if (!name) return st_bad_arg;
-            status r = fields_.dispatch_field(name, [&](auto& fld) {
+        status deposit_to_density(failure& fail, const char* name, int axisymmetric, double scale) {
+            if (!name) return null_argument(fail, "name");
+            failure first;                     // the first side's word is kept apart: a miss there is no failure of this call
+            status r = fields_.dispatch_field(name, first, [&](auto& fld) {
                 using F = std::remove_cvref_t<decltype(fld)>;
                 return density_one<F, true>(fld, axisymmetric, scale);
             });
-            if (r != st_missing) return r;   // not a device field -> try the host side
-            return fields_.dispatch_host_field(name, [&](auto& fld) {
+            if (r != PSUM_ERR_NOT_FOUND) { fail = std::move(first); return r; }   // not a device field -> try the host side
+            return fields_.dispatch_host_field(name, fail, [&](auto& fld) {
                 using F = std::remove_cvref_t<decltype(fld)>;
                 return density_one<F, false>(fld, axisymmetric, scale);
             });
@@ -147,9 +151,9 @@ namespace psum_runtime {
 
         // in-place += value on every node (the canonical use is adding
         // the neutralizing background charge after a density pass)
-        status add_field(const char* name, double value) {
-            if (!name) return st_bad_arg;
-            return fields_.dispatch_field(name, [&](auto& fld) {
+        status add_field(failure& fail, const char* name, double value) {
+            if (!name) return null_argument(fail, "name");
+            return fields_.dispatch_field(name, fail, [&](auto& fld) {
                 using F = std::remove_cvref_t<decltype(fld)>;
                 auto host = fld.getContent().to_host();
                 for (auto& v : host) {
@@ -160,13 +164,13 @@ namespace psum_runtime {
                             v[c] = typename F::Scalar(double(v[c]) + value);
                 }
                 fld.copy(host);
-                return st_ok;
+                return PSUM_OK;
             });
         }
 
-        status host_add_field(const char* name, double value) {
-            if (!name) return st_bad_arg;
-            return fields_.dispatch_host_field(name, [&](auto& fld) {
+        status host_add_field(failure& fail, const char* name, double value) {
+            if (!name) return null_argument(fail, "name");
+            return fields_.dispatch_host_field(name, fail, [&](auto& fld) {
                 using F = std::remove_cvref_t<decltype(fld)>;
                 auto host = fld.getContent();
                 for (auto& v : host) {
@@ -177,15 +181,15 @@ namespace psum_runtime {
                             v[c] = typename F::Scalar(double(v[c]) + value);
                 }
                 fld.copy(host);
-                return st_ok;
+                return PSUM_OK;
             });
         }
 
         // dst += src element-wise (both device fields; dims/QS must match)
-        status add_field_from(const char* dst_name, const char* src_name) {
-            if (!dst_name || !src_name) return st_bad_arg;
-            return fields_.dispatch_field(dst_name, [&](auto& dst) {
-                return fields_.dispatch_field(src_name, [&](auto& src) {
+        status add_field_from(failure& fail, const char* dst_name, const char* src_name) {
+            if (!dst_name || !src_name) return null_argument(fail, "dst_name or src_name");
+            return fields_.dispatch_field(dst_name, fail, [&](auto& dst) {
+                return fields_.dispatch_field(src_name, fail, [&](auto& src) {
                     using D = std::remove_cvref_t<decltype(dst)>;
                     using S = std::remove_cvref_t<decltype(src)>;
                     if constexpr (D::Dimension == S::Dimension &&
@@ -200,19 +204,21 @@ namespace psum_runtime {
                                     hd[k][c] = typename D::Scalar(double(hd[k][c]) + double(hs[k][c]));
                         }
                         dst.copy(hd);
-                        return st_ok;
+                        return PSUM_OK;
                     } else
-                        return st_bad_arg;
+                        return PSUM_ERR_ARG;
                 });
             });
         }
 
         // host twin; the source may live in EITHER window (host or
         // device) — the device fallback stages through the host
-        status host_add_field_from(const char* dst_name, const char* src_name) {
-            if (!dst_name || !src_name) return st_bad_arg;
-            return fields_.dispatch_host_field(dst_name, [&](auto& dst) {
-                status r = fields_.dispatch_host_field(src_name, [&](auto& src) {
+        status host_add_field_from(failure& fail, const char* dst_name, const char* src_name) {
+            if (!dst_name || !src_name) return null_argument(fail, "dst_name or src_name");
+            return fields_.dispatch_host_field(dst_name, fail, [&](auto& dst) {
+                // the first side's word is kept apart: a miss there is no failure of this call
+                failure first;
+                status r = fields_.dispatch_host_field(src_name, first, [&](auto& src) {
                     using D = std::remove_cvref_t<decltype(dst)>;
                     using S = std::remove_cvref_t<decltype(src)>;
                     if constexpr (D::Dimension == S::Dimension &&
@@ -227,12 +233,12 @@ namespace psum_runtime {
                                     hd[k][c] = typename D::Scalar(double(hd[k][c]) + double(hs[k][c]));
                         }
                         dst.copy(hd);
-                        return st_ok;
+                        return PSUM_OK;
                     } else
-                        return st_bad_arg;
+                        return PSUM_ERR_ARG;
                 });
-                if (r != st_missing) return r;
-                return fields_.dispatch_field(src_name, [&](auto& src) {
+                if (r != PSUM_ERR_NOT_FOUND) { fail = std::move(first); return r; }
+                return fields_.dispatch_field(src_name, fail, [&](auto& src) {
                     using D = std::remove_cvref_t<decltype(dst)>;
                     using S = std::remove_cvref_t<decltype(src)>;
                     if constexpr (D::Dimension == S::Dimension &&
@@ -247,18 +253,20 @@ namespace psum_runtime {
                                     hd[k][c] = typename D::Scalar(double(hd[k][c]) + double(hs[k][c]));
                         }
                         dst.copy(hd);
-                        return st_ok;
+                        return PSUM_OK;
                     } else
-                        return st_bad_arg;
+                        return PSUM_ERR_ARG;
                 });
             });
         }
 
-        status field_copy(const char* dst_name, const char* src_name) {
-            if (!dst_name || !src_name) return st_bad_arg;
-            return fields_.dispatch_field(dst_name, [&](auto& dst) {
+        status field_copy(failure& fail, const char* dst_name, const char* src_name) {
+            if (!dst_name || !src_name) return null_argument(fail, "dst_name or src_name");
+            return fields_.dispatch_field(dst_name, fail, [&](auto& dst) {
                 // the source may live in EITHER window (device or host)
-                status r = fields_.dispatch_field(src_name, [&](auto& src) {
+                // the first side's word is kept apart: a miss there is no failure of this call
+                failure first;
+                status r = fields_.dispatch_field(src_name, first, [&](auto& src) {
                     using D = std::remove_cvref_t<decltype(dst)>;
                     using S = std::remove_cvref_t<decltype(src)>;
                     if constexpr (D::Dimension == S::Dimension &&
@@ -273,12 +281,12 @@ namespace psum_runtime {
                                     hd[k][c] = typename D::Scalar(hs[k][c]);
                         }
                         dst.copy(hd);
-                        return st_ok;
+                        return PSUM_OK;
                     } else
-                        return st_bad_arg;
+                        return PSUM_ERR_ARG;
                 });
-                if (r != st_missing) return r;
-                return fields_.dispatch_host_field(src_name, [&](auto& src) {
+                if (r != PSUM_ERR_NOT_FOUND) { fail = std::move(first); return r; }
+                return fields_.dispatch_host_field(src_name, fail, [&](auto& src) {
                     using D = std::remove_cvref_t<decltype(dst)>;
                     using S = std::remove_cvref_t<decltype(src)>;
                     if constexpr (D::Dimension == S::Dimension &&
@@ -293,18 +301,20 @@ namespace psum_runtime {
                                     hd[k][c] = typename D::Scalar(hs[k][c]);
                         }
                         dst.copy(hd);
-                        return st_ok;
+                        return PSUM_OK;
                     } else
-                        return st_bad_arg;
+                        return PSUM_ERR_ARG;
                 });
             });
         }
 
-        status host_field_copy(const char* dst_name, const char* src_name) {
-            if (!dst_name || !src_name) return st_bad_arg;
-            return fields_.dispatch_host_field(dst_name, [&](auto& dst) {
+        status host_field_copy(failure& fail, const char* dst_name, const char* src_name) {
+            if (!dst_name || !src_name) return null_argument(fail, "dst_name or src_name");
+            return fields_.dispatch_host_field(dst_name, fail, [&](auto& dst) {
                 // the source may live in EITHER window (host or device)
-                status r = fields_.dispatch_host_field(src_name, [&](auto& src) {
+                // the first side's word is kept apart: a miss there is no failure of this call
+                failure first;
+                status r = fields_.dispatch_host_field(src_name, first, [&](auto& src) {
                     using D = std::remove_cvref_t<decltype(dst)>;
                     using S = std::remove_cvref_t<decltype(src)>;
                     if constexpr (D::Dimension == S::Dimension &&
@@ -319,12 +329,12 @@ namespace psum_runtime {
                                     hd[k][c] = typename D::Scalar(hs[k][c]);
                         }
                         dst.copy(hd);
-                        return st_ok;
+                        return PSUM_OK;
                     } else
-                        return st_bad_arg;
+                        return PSUM_ERR_ARG;
                 });
-                if (r != st_missing) return r;
-                return fields_.dispatch_field(src_name, [&](auto& src) {
+                if (r != PSUM_ERR_NOT_FOUND) { fail = std::move(first); return r; }
+                return fields_.dispatch_field(src_name, fail, [&](auto& src) {
                     using D = std::remove_cvref_t<decltype(dst)>;
                     using S = std::remove_cvref_t<decltype(src)>;
                     if constexpr (D::Dimension == S::Dimension &&
@@ -339,9 +349,9 @@ namespace psum_runtime {
                                     hd[k][c] = typename D::Scalar(hs[k][c]);
                         }
                         dst.copy(hd);
-                        return st_ok;
+                        return PSUM_OK;
                     } else
-                        return st_bad_arg;
+                        return PSUM_ERR_ARG;
                 });
             });
         }
@@ -362,11 +372,11 @@ namespace psum_runtime {
         }
 
         template <typename FieldT, bool OnDevice>
-        static manager_status density_one(FieldT& fld, int axisymmetric, double scale) {
+        static status density_one(FieldT& fld, int axisymmetric, double scale) {
             if constexpr (FieldT::QuantitySize != 1) {
-                return st_bad_arg;   // non-scalar fields cannot hold a density
+                return PSUM_ERR_ARG;   // non-scalar fields cannot hold a density
             } else {
-                if (axisymmetric && FieldT::Dimension != 2) return st_bad_arg;   // the axisymmetric density needs a 2d field
+                if (axisymmetric && FieldT::Dimension != 2) return PSUM_ERR_ARG;   // the axisymmetric density needs a 2d field
                 auto& g = fld.getGrid();
                 if constexpr (FieldT::Dimension == 1) {
                     density_scale_uniform<FieldT, OnDevice>(fld, scale / g.template del<0>());
@@ -400,19 +410,19 @@ namespace psum_runtime {
                     density_scale_uniform<FieldT, OnDevice>(
                         fld, scale / (g.template del<0>() * g.template del<1>() * g.template del<2>()));
                 }
-                return st_ok;
+                return PSUM_OK;
             }
         }
 
         template <typename F>
-        static manager_status host_get_node(F& f, const int* idx, double* value) {
+        static status host_get_node(F& f, const int* idx, double* value) {
             constexpr int Dim = F::Dimension;
             bool in_range = true;
             [&]<int... D>(std::integer_sequence<int, D...>) {
                 ((in_range = in_range && idx[D] >= 0 &&
                     idx[D] < f.getGrid().template numCells<D>() + 1), ...);
             }(std::make_integer_sequence<int, Dim>{});
-            if (!in_range) return st_bad_arg;
+            if (!in_range) return PSUM_ERR_ARG;
             std::array<int, Dim> a;
             for (int d = 0; d < Dim; d++) a[d] = idx[d];
             size_t linear = f.getGrid().n2i({a});
@@ -421,7 +431,7 @@ namespace psum_runtime {
             else
                 for (int c = 0; c < F::QuantitySize; c++)
                     value[c] = double(f.data()[linear][c]);
-            return st_ok;
+            return PSUM_OK;
         }    };
 
 } // namespace psum_runtime

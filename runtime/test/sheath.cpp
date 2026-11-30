@@ -1,6 +1,7 @@
 // the benchmark/sheath case on the C runtime
 #include <cmath>
 #include <cstdlib>
+#include <string>
 #include <vector>
 #include "psum_runtime_api.h"
 
@@ -37,8 +38,8 @@ int main(int argc, char** argv) {
     const int bc[2] = {PSUM_BC_DIRICHLET, PSUM_BC_DIRICHLET};
     { psum_opt_poisson_desc d = { .solver_kind=PSUM_POISSON_1D, .bc_kinds=bc, .robin_center=NULL, .grid="g", .backend="native", .options=NULL, .epsilon=8.854e-12 };
       psum_engine_poisson_init(e, &d); }
-    psum_engine_poisson_bc_value(e, PSUM_POISSON_1D, 0, 0.0);
-    psum_engine_poisson_bc_value(e, PSUM_POISSON_1D, 1, 12.5);
+    psum_engine_poisson_set_bc_value(e, PSUM_POISSON_1D, 0, 0.0);
+    psum_engine_poisson_set_bc_value(e, PSUM_POISSON_1D, 1, 12.5);
 
     std::srand(20261119);
     std::vector<double> xbuf, vbuf;
@@ -50,10 +51,10 @@ int main(int argc, char** argv) {
         psum_engine_poisson_solve_h(e, PSUM_POISSON_1D, "hq", "hphi");
         psum_engine_field_copy(e, "phi", "hphi");
 
-        psum_engine_field_zero(e, "q");
-        { psum_opt_leapfrog_desc d = { .species="e", .e_field="phi", .e_id=0, .q_m=-q_e / mass_ele, .dt=dt, .deposit_field="q", .deposit_weight=-weight };
+        psum_engine_field_set_zero(e, "q");
+        { psum_opt_leapfrog_desc d = { .species="e", .e_field="phi", .e_id=0, .dt=dt, .deposit_field="q", .q_m=-q_e / mass_ele, .deposit_weight=-weight };
           psum_engine_leapfrog(e, &d); }
-        { psum_opt_leapfrog_desc d = { .species="i", .e_field="phi", .e_id=0, .q_m=q_e / mass_ar, .dt=dt, .deposit_field="q", .deposit_weight=weight };
+        { psum_opt_leapfrog_desc d = { .species="i", .e_field="phi", .e_id=0, .dt=dt, .deposit_field="q", .q_m=q_e / mass_ar, .deposit_weight=weight };
           psum_engine_leapfrog(e, &d); }
 
         { psum_readback rb = { 0, 0, NULL, NULL };
@@ -88,9 +89,9 @@ int main(int argc, char** argv) {
         }
     }
 
-    psum_engine_species_save_mas(e, "e", "/tmp/opencode/sheath_e.mas");
-    psum_engine_species_save_mas(e, "i", "/tmp/opencode/sheath_i.mas");
-    psum_engine_field_save_mas(e, "phi", "/tmp/opencode/sheath_phi.mas");
+    psum_engine_species_save_mas(e, "e", "sheath_e.mas");
+    psum_engine_species_save_mas(e, "i", "sheath_i.mas");
+    psum_engine_field_save_mas(e, "phi", "sheath_phi.mas");
     psum_engine_destroy(e);
     return 0;
 }

@@ -1,6 +1,8 @@
 // benchmark/TSI on the C runtime
 #include <cmath>
+#include <cstdlib>
 #include <random>
+#include <string>
 #include <vector>
 #include "psum_runtime_api.h"
 
@@ -46,8 +48,8 @@ int main() {
     const int bc[2] = {PSUM_BC_DIRICHLET, PSUM_BC_DIRICHLET};
     { psum_opt_poisson_desc d = { .solver_kind=PSUM_POISSON_1D, .bc_kinds=bc, .robin_center=NULL, .grid="g", .backend="native", .options=NULL, .epsilon=0.25 / M_PI };
       psum_engine_poisson_init(e, &d); }
-    psum_engine_poisson_bc_value(e, PSUM_POISSON_1D, 0, 0.0);
-    psum_engine_poisson_bc_value(e, PSUM_POISSON_1D, 1, 0.0);
+    psum_engine_poisson_set_bc_value(e, PSUM_POISSON_1D, 0, 0.0);
+    psum_engine_poisson_set_bc_value(e, PSUM_POISSON_1D, 1, 0.0);
 
     for (int iter = 0; iter < iters; iter++) {
         psum_engine_field_copy(e, "rho", "cnt");
@@ -57,8 +59,8 @@ int main() {
         psum_engine_poisson_solve_h(e, PSUM_POISSON_1D, "hr", "hphi");
         psum_engine_field_copy(e, "phi", "hphi");
 
-        psum_engine_field_zero(e, "cnt");
-        { psum_opt_leapfrog_desc d = { .species="e", .e_field="phi", .e_id=0, .q_m=q_m, .dt=dt, .deposit_field="cnt", .deposit_weight=1.0 };
+        psum_engine_field_set_zero(e, "cnt");
+        { psum_opt_leapfrog_desc d = { .species="e", .e_field="phi", .e_id=0, .dt=dt, .deposit_field="cnt", .q_m=q_m, .deposit_weight=1.0 };
           psum_engine_leapfrog(e, &d); }
 
         size_t lc = 0; int ld = 0;
@@ -76,8 +78,8 @@ int main() {
         }
     }
 
-    psum_engine_species_save_mas(e, "e", "/tmp/opencode/tsi_e.mas");
-    psum_engine_field_save_mas(e, "phi", "/tmp/opencode/tsi_phi.mas");
+    psum_engine_species_save_mas(e, "e", "tsi_e.mas");
+    psum_engine_field_save_mas(e, "phi", "tsi_phi.mas");
     psum_engine_destroy(e);
     return 0;
 }

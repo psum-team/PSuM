@@ -23,8 +23,7 @@ namespace psum_runtime {
     template <typename Universe>
     class species_manager {
     public:
-        // one status set for the whole manager layer (family_manager.hpp)
-        using status = manager_status_of<300>;   // the species segment
+        using status = psum_status;
 
         // the species family: one species<Universe, Dim> per enabled dim.
         // Every query / access / create below goes through it.
@@ -42,9 +41,11 @@ namespace psum_runtime {
         using leave_types = typename type_list_cat<
             typename type_list_cat<leave_list<1>, leave_list<2>>::type, leave_list<3>>::type;
 
-        species_manager(serialization::object_manager& mng, sycl::queue& q, last_failure& last)
-            : q_(q), species_(mng, &last, 300), leave_(mng, &last, 300) {}
+        species_manager(serialization::object_manager& mng)
+            : species_(mng, "species"), leave_(mng, "species") {}
 
+        status report(failure& f, int code, const char* name) const { return species_.report(f, code, name); }
+        
         // ---------------- query / access ----------------
 
         bool exists(const char* name) const { return species_.exists(name); }
@@ -52,26 +53,26 @@ namespace psum_runtime {
         // ---------------- descriptor interface ----------------
 
         bool desc_get(const char* name, psum_obj_species_desc* out) const { return species_.desc_get(name, out); }
-        status check(const psum_obj_species_desc& d) const { return status(species_.check(d)); }
-        status create(psum_obj_species_desc* d) const { return status(species_.create(d)); }
+        status check(const psum_obj_species_desc& d) const { return species_.check(d); }
+        status create(failure& f, psum_obj_species_desc* d) const { return species_.create(f, d); }
 
         template <typename F>
-        status with_species(const char* name, F&& fn) {
-            return species_.dispatch(name, status(st_missing), [&](auto& grp) {
+        status dispatch_species(const char* name, failure& f, F&& fn) {
+            return species_.dispatch(name, f, [&](auto& grp) {
                 using G = std::remove_cvref_t<decltype(grp)>;
                 return fn(std::integral_constant<int, G::dim_value>{}, grp);
             });
         }
 
-        status append(const char* name, const double* pos, const double* vel) {
-            if (!name || !pos || !vel) return st_bad_arg;
-            return with_species(name, [&](auto, auto& grp) { return append_one(grp, pos, vel); });
+        status append(failure& f, const char* name, const double* pos, const double* vel) {
+            if (!name || !pos || !vel) return report(f, PSUM_ERR_ARG, "name, pos or vel");
+            return dispatch_species(name, f, [&](auto, auto& grp) { return append_one(grp, pos, vel); });
         }
 
         // batch append: pos/vel each hold dim*count doubles
-        status append_n(const char* name, size_t count, const double* pos, const double* vel) {
-            if (!name || (!pos && count) || (!vel && count)) return st_bad_arg;
-            return with_species(name, [&](auto dim_constant, auto& grp) {
+        status append_n(failure& f, const char* name, size_t count, const double* pos, const double* vel) {
+            if (!name || (!pos && count) || (!vel && count)) return report(f, PSUM_ERR_ARG, "name, or pos or vel against count");
+            return dispatch_species(name, f, [&](auto dim_constant, auto& grp) {
                 constexpr int Dim = decltype(dim_constant)::value;
                 std::vector<particle_t<Dim>> ps(count);
                 for (size_t k = 0; k < count; k++)
@@ -80,42 +81,50 @@ namespace psum_runtime {
                         psum::tag::get<pt::velocity>(ps[k])[i] = vel[k * Dim + i];
                     }
                 grp.insert(ps);
-                return st_ok;
+                return PSUM_OK;
             });
+        }
+
+        template <typename Group>
+        static status insert_into(Group& grp, const std::vector<typename Group::value_type>& particles, size_t* inserted) {
+            const size_t before = grp.size();
+            grp.insert(particles);
+            if (inserted) *inserted = grp.size() - before;
+            return PSUM_OK;
         }
 
         // size() is the VALID count
-        status count(const char* name, size_t* count_out) {
-            if (!name || !count_out) return st_bad_arg;
-            return with_species(name, [&](auto, auto& grp) { *count_out = grp.size(); return st_ok; });
+        status count(failure& f, const char* name, size_t* count_out) {
+            if (!name || !count_out) return report(f, PSUM_ERR_ARG, "name or count_out");
+            return dispatch_species(name, f, [&](auto, auto& grp) { *count_out = grp.size(); return PSUM_OK; });
         }
 
-        status size(const char* name, size_t* count_out, int* dim) {
-            if (!name || !count_out || !dim) return st_bad_arg;
-            return with_species(name, [&](auto dim_constant, auto& grp) {
+        status size(failure& f, const char* name, size_t* count_out, int* dim) {
+            if (!name || !count_out || !dim) return report(f, PSUM_ERR_ARG, "name, count_out or dim");
+            return dispatch_species(name, f, [&](auto dim_constant, auto& grp) {
                 *count_out = grp.size();
                 *dim = decltype(dim_constant)::value;
-                return st_ok;
+                return PSUM_OK;
             });
         }
 
-        status compress(const char* name) {
-            if (!name) return st_bad_arg;
-            return with_species(name, [&](auto, auto& grp) { grp.compress(); return st_ok; });
+        status compress(failure& f, const char* name) {
+            if (!name) return report(f, PSUM_ERR_ARG, "name");
+            return dispatch_species(name, f, [&](auto, auto& grp) { grp.compress(); return PSUM_OK; });
         }
 
         // bulk read-back: pos/vel each hold dim*valid_count doubles (see size)
-        status get_all_pv(const char* name, double* pos, double* vel) {
-            if (!name || !pos || !vel) return st_bad_arg;
-            return with_species(name, [&](auto, auto& grp) { return get_all_one(grp, pos, vel); });
+        status get_all_pv(failure& f, const char* name, double* pos, double* vel) {
+            if (!name || !pos || !vel) return report(f, PSUM_ERR_ARG, "name, pos or vel");
+            return dispatch_species(name, f, [&](auto, auto& grp) { return get_all_one(grp, pos, vel); });
         }
 
         // export the leave buffer of a species: the particles recorded (pre-invalidation copies) by the most recent gated kernel
         // The buffers are a family of their own (one device_vector per dim) keyed "<species>_leave_buffer".
-        status leave_buffer(const char* name, size_t* count, int* dim, double* pos, double* vel) {
-            if (!name || !count || !dim) return st_bad_arg;
+        status leave_buffer(failure& f, const char* name, size_t* count, int* dim, double* pos, double* vel) {
+            if (!name || !count || !dim) return report(f, PSUM_ERR_ARG, "name, count or dim");
             const std::string ln = std::string(name) + "_leave_buffer";
-            status r = st_ok;
+            status r = PSUM_OK;
             const bool found = leave_.find(ln.c_str(), [&](auto& lv, auto entry) {
                 // the entry found carries its dim as the key
                 constexpr int D = decltype(entry)::type::key;
@@ -124,7 +133,7 @@ namespace psum_runtime {
                     // loss as an error instead of handing back truncated data
                     *count = lv.capacity();
                     *dim = D;
-                    r = st_overflow;
+                    r = PSUM_ERR_OVERFLOW;
                     return;
                 }
                 *count = lv.size();
@@ -139,41 +148,34 @@ namespace psum_runtime {
                     }
                 }
             });
-            if (!found) return st_missing;   // no leave buffer (no gated kernel ran yet)
-            return r;
-        }
-
-        // dimension dispatch over the named species: fn(dim_constant, species) is invoked with its concrete dimension
-        template <typename F>
-        status dispatch_species(const char* name, F&& fn) {
-            return with_species(name, [&](auto dim_constant, auto& grp) { return fn(dim_constant, grp); });
+            if (!found) return leave_.report(f, PSUM_ERR_NOT_FOUND, name);   // no leave buffer yet
+            return leave_.report(f, r, name);   // an overflowed buffer is said here, about the species
         }
 
         // reads the index-th VALID particle (skips lazily deleted slots)
-        status get(const char* name, size_t index, double* pos, double* vel) {
-            if (!name || !pos || !vel) return st_bad_arg;
-            return with_species(name, [&](auto, auto& grp) { return get_one(grp, index, pos, vel); });
+        status get(failure& f, const char* name, size_t index, double* pos, double* vel) {
+            if (!name || !pos || !vel) return report(f, PSUM_ERR_ARG, "name, pos or vel");
+            return dispatch_species(name, f, [&](auto, auto& grp) { return get_one(grp, index, pos, vel, f); });
         }
 
     private:
         family_manager<family> species_;
         family_manager<leave_types> leave_;
-        sycl::queue& q_;
 
         template <int Dim>
-        manager_status append_one(species_t<Dim>& grp, const double* pos, const double* vel) {
-            particle_t<Dim> p;
+        status append_one(species_t<Dim>& grp, const double* pos, const double* vel) {
+            particle_t<Dim> p{};
             for (int i = 0; i < Dim; i++) {
                 psum::tag::get<pt::position>(p)[i] = pos[i];
                 psum::tag::get<pt::velocity>(p)[i] = vel[i];
             }
             std::vector<particle_t<Dim>> dv({p});
             grp.insert(dv);
-            return st_ok;
+            return PSUM_OK;
         }
 
         template <int Dim>
-        manager_status get_one(species_t<Dim>& grp, size_t index, double* pos, double* vel) {
+        status get_one(species_t<Dim>& grp, size_t index, double* pos, double* vel, failure& f) {
             auto host = grp.get_content().to_host();
             size_t valid_seen = 0;
             for (auto& p : host) {
@@ -183,14 +185,14 @@ namespace psum_runtime {
                         pos[i] = psum::tag::get<pt::position>(p)[i];
                         vel[i] = psum::tag::get<pt::velocity>(p)[i];
                     }
-                    return st_ok;
+                    return PSUM_OK;
                 }
             }
-            return st_bad_arg;   // index beyond the valid count
+            return report(f, PSUM_ERR_ARG, ("index " + std::to_string(index) + " beyond the valid count").c_str());
         }
 
         template <int Dim>
-        manager_status get_all_one(species_t<Dim>& grp, double* pos, double* vel) {
+        status get_all_one(species_t<Dim>& grp, double* pos, double* vel) {
             auto host = grp.get_content().to_host();
             size_t k = 0;
             for (auto& p : host) {
@@ -201,7 +203,7 @@ namespace psum_runtime {
                 }
                 k++;
             }
-            return st_ok;
+            return PSUM_OK;
         }
     };
 

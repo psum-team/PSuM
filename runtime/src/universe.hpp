@@ -7,18 +7,39 @@
 //   DimMask                 which particle dims are supported (1d/2d/3d)
 //   AutoWrap                whether particle positions wrap around automatically
 //   EnableFloatFields       whether float fields are supported (default: no)
-//   ExtraBindings           particle property bindings beyond pos/vel
+//   Bindings                particle properties beyond pos/vel, a series of tag_bind
 // The library-wide defaults come from compile definitions.
 
 #include <psum/psum.hpp>
+#include <cstdint>
+#include <tuple>
+#include <type_traits>
 
 namespace psum_runtime {
 
     using namespace psum::prelude;
     namespace pt = psum::property;
 
+    namespace universe_detail {
+        // a tuple with its `void` entries dropped
+        template <typename Tuple> struct without_void { using type = Tuple; };
+        template <typename T, typename... Rest>
+        struct without_void<std::tuple<T, Rest...>> {
+            using rest = typename without_void<std::tuple<Rest...>>::type;
+            using type = std::conditional_t<std::is_void_v<T>, rest,
+                decltype(std::tuple_cat(std::declval<std::tuple<T>>(), std::declval<rest>()))>;
+        };
+        // expand<L2..., V, L1...> :-> V<L1..., L2...>
+        template <typename Tuple, template <typename...> class Wrap, typename... Prefix>
+        struct expand;
+        template <template <typename...> class Wrap, typename... Prefix>
+        struct expand<std::tuple<>, Wrap, Prefix...> { using type = Wrap<Prefix...>; };
+        template <template <typename...> class Wrap, typename T, typename... Rest, typename... Prefix>
+        struct expand<std::tuple<T, Rest...>, Wrap, Prefix...> : expand<std::tuple<Rest...>, Wrap, Prefix..., T> {};
+    }
+
     template <typename PosScalar, typename VelScalar, int EOrder, int BOrder, int DimMask, bool AutoWrap, bool EnableFloatFields,
-              typename... ExtraBindings>
+              typename Bindings = std::tuple<>>
     struct psum_universe {
         static constexpr int e_order = EOrder;
         static constexpr int b_order = BOrder;
@@ -32,12 +53,14 @@ namespace psum_runtime {
         static constexpr bool has_dim(int d) {
             return DimMask >= 8 || ((DimMask >> (d - 1)) & 1) != 0;
         }
+        // whether a particle carries properties beyond position and velocity
+        static constexpr bool has_bindings = !std::is_same_v<Bindings, std::tuple<>>;
 
+        // a particle: position, velocity, then whatever properties `Bindings` lists
         template <int Dim>
-        using particle = psum::tag::tagged_struct<
+        using particle = typename universe_detail::expand<Bindings, psum::tag::tagged_struct,
             psum::tag::tag_bind<pt::position, Eigen::Vector<PosScalar, Dim>>,
-            psum::tag::tag_bind<pt::velocity, Eigen::Vector<VelScalar, Dim>>,
-            ExtraBindings...>;
+            psum::tag::tag_bind<pt::velocity, Eigen::Vector<VelScalar, Dim>>>::type;
         
     };
 
@@ -65,11 +88,31 @@ namespace psum_runtime {
     #define PSUM_ENABLE_FLOAT_FIELDS 0
     #endif
 
+    // the properties a particle of this build carries beyond pos/vel
+    // the following compile switchs control a preset scheme 
+    #ifndef PSUM_BIND_MASS
+    #define PSUM_BIND_MASS 0
+    #endif
+    #ifndef PSUM_BIND_CHARGE
+    #define PSUM_BIND_CHARGE 0
+    #endif
+    #ifndef PSUM_BIND_WEIGHT
+    #define PSUM_BIND_WEIGHT 0
+    #endif
+    #ifndef PSUM_BIND_SEED
+    #define PSUM_BIND_SEED 0
+    #endif
+    using configured_bindings = typename universe_detail::without_void<std::tuple<
+        std::conditional_t<PSUM_BIND_MASS != 0,     psum::tag::tag_bind<pt::mass, double>,              void>,
+        std::conditional_t<PSUM_BIND_CHARGE != 0,   psum::tag::tag_bind<pt::charge, double>,            void>,
+        std::conditional_t<PSUM_BIND_WEIGHT != 0,   psum::tag::tag_bind<pt::weight, double>,            void>,
+        std::conditional_t<PSUM_BIND_SEED != 0,     psum::tag::tag_bind<pt::random_seed, std::uint32_t>, void>>>::type;
+
     // configured_universe is the universe used for psum_engine and the runtime API. It is configured at compile time via the PSUM_* macros above.
     using configured_universe =
         psum_universe<PSUM_POS_SCALAR, PSUM_VEL_SCALAR, PSUM_E_ORDER, PSUM_B_ORDER,
                       PSUM_DIM_MASK, PSUM_AUTO_WRAP != 0,
-                      PSUM_ENABLE_FLOAT_FIELDS != 0>;
+                      PSUM_ENABLE_FLOAT_FIELDS != 0, configured_bindings>;
     static_assert(PSUM_DIM_MASK >= 1 && PSUM_DIM_MASK <= 8,
                   "PSUM_DIM_MASK must be in 1..8 (8 = all dims, 1..7 bitmask)");
 

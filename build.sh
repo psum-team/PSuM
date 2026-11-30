@@ -39,5 +39,16 @@ else
     echo "=== Skipping Python module (PSUM_SKIP_PYTHON is set) ==="
 fi
 
+USE_RUNTIME="$(make -s -C "${SCRIPT_DIR}/runtime" print-use-runtime)"
+if [ "${USE_RUNTIME}" = "1" ]; then
+    echo ""
+    echo "=== Building the runtime (psumrt.so) ==="
+    cd "${SCRIPT_DIR}/runtime"
+    make bin/psumrt.so
+else
+    echo ""
+    echo "=== Skipping the runtime (USE_RUNTIME=1 builds it) ==="
+fi
+
 echo ""
 echo "=== Build complete ==="

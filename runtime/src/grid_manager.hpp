@@ -16,10 +16,12 @@ namespace psum_runtime {
     template <typename Universe>
     class grid_manager {
     public:
-        using status = manager_status_of<100>;   // the grid segment
+        using status = psum_status;
         using family = grid_family<Universe>;
 
-        grid_manager(serialization::object_manager& mng, last_failure& last) : grids_(mng, &last, 100) {}
+        grid_manager(serialization::object_manager& mng) : grids_(mng, "grid") {}
+
+        status report(failure& f, int code, const char* name) const { return grids_.report(f, code, name); }
 
         // ---------------- query / access ----------------
         bool exists(const char* name) const { return grids_.exists(name); }
@@ -43,10 +45,10 @@ namespace psum_runtime {
         }
 
         // authenticity of d against what the family holds
-        status check(const psum_obj_grid_desc& d) const { return status(grids_.check(d)); }
+        status check(const psum_obj_grid_desc& d) const { return grids_.check(d); }
 
         // create the grid d describes IF none exists under its name.
-        status create(psum_obj_grid_desc* d) const { return status(grids_.create(d)); }
+        status create(failure& f, psum_obj_grid_desc* d) const { return grids_.create(f, d); }
 
     private:
         family_manager<family> grids_;
