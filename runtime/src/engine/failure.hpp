@@ -1,7 +1,7 @@
 #ifndef PSUM_RUNTIME_FAILURE_HPP
 #define PSUM_RUNTIME_FAILURE_HPP
 
-#include "status.hpp"
+#include "psum_runtime/status.hpp"
 #include <string>
 #include <utility>
 #include <vector>

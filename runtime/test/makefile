@@ -1,6 +1,6 @@
 -include ../../config.mk
 
-INCLUDES = -I ../../include -I ../../src -I ../src
+INCLUDES = -I ../../include -I ../../src -I ../src -I ../include
 
 UNIVERSE_FLAGS ?=
 

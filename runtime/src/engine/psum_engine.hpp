@@ -13,19 +13,19 @@
 #include <cstdio>
 #include <string>
 #include <type_traits>
-#include "psum_runtime_api.h"
-#include "failure.hpp"
-#include "universe.hpp"
-#include "particle_operation.hpp"
-#include "particle_operation_dispatch.hpp"
-#include "grid_manager.hpp"
-#include "field_manager.hpp"
-#include "field_operation.hpp"
-#include "species_manager.hpp"
-#include "scalar_manager.hpp"
-#include "particle_vector_manager.hpp"
-#include "poisson.hpp"
-#include "poisson_body.hpp"
+#include "psum_runtime/psum_runtime_api.h"
+#include "engine/failure.hpp"
+#include "engine/universe.hpp"
+#include "push/particle_operation.hpp"
+#include "push/particle_operation_dispatch.hpp"
+#include "managers/grid_manager.hpp"
+#include "managers/field_manager.hpp"
+#include "managers/field_operation.hpp"
+#include "managers/species_manager.hpp"
+#include "managers/scalar_manager.hpp"
+#include "managers/particle_vector_manager.hpp"
+#include "poisson/poisson.hpp"
+#include "poisson/poisson_body.hpp"
 
 namespace psum_runtime {
 

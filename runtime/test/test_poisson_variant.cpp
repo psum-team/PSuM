@@ -5,7 +5,7 @@
 #include <psum/psum.hpp>
 #include <cmath>
 #include <iostream>
-#include "poisson.hpp"
+#include "poisson/poisson.hpp"
 
 using namespace psum::prelude;
 using namespace psum_runtime::poisson;

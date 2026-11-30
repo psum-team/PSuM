@@ -11,7 +11,7 @@
 // The library-wide defaults come from compile definitions.
 
 #include <psum/psum.hpp>
-#include "macros.h"
+#include "psum_runtime/macros.h"
 #include <cstdint>
 #include <tuple>
 #include <type_traits>

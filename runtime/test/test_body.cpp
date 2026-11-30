@@ -12,7 +12,7 @@
 #include <unistd.h>   // getpid
 #include <utility>
 #include <vector>
-#include "../src/poisson_body.hpp"
+#include "poisson/poisson_body.hpp"
 
 using psum::particle_boundary::geometry::triangle_data;
 using psum::particle_boundary::mesh_generator::revolve_zr_curve;

@@ -1,6 +1,6 @@
 #include <filesystem>
-#include "psum_runtime_api.h"
-#include "psum_engine.hpp"
+#include "psum_runtime/psum_runtime_api.h"
+#include "engine/psum_engine.hpp"
 
 using psum_runtime::psum_engine;
 using psum_runtime::configured_universe;

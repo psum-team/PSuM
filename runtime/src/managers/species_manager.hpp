@@ -2,10 +2,10 @@
 #define PSUM_RUNTIME_SPECIES_MANAGER_HPP
 
 #include <psum/psum.hpp>
-#include "family_manager.hpp"
-#include "families.hpp"
-#include "species.hpp"
-#include "desc/species_desc.hpp"
+#include "engine/family_manager.hpp"
+#include "engine/families.hpp"
+#include "managers/species.hpp"
+#include "psum_runtime/desc/species_desc.hpp"
 #include <vector>
 #include <memory>
 #include <cstring>

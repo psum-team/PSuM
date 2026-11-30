@@ -15,8 +15,8 @@
 // that difference lives here and nowhere else.
 
 #include <psum/psum.hpp>
-#include "field_manager.hpp"
-#include "macros.h"
+#include "managers/field_manager.hpp"
+#include "psum_runtime/macros.h"
 #include <array>
 #include <utility>
 

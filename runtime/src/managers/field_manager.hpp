@@ -2,11 +2,11 @@
 #define PSUM_RUNTIME_FIELD_MANAGER_HPP
 
 #include <psum/psum.hpp>
-#include "family_manager.hpp"
-#include "families.hpp"
-#include "grid_manager.hpp"
-#include "desc/field_desc.hpp"
-#include "macros.h"
+#include "engine/family_manager.hpp"
+#include "engine/families.hpp"
+#include "managers/grid_manager.hpp"
+#include "psum_runtime/desc/field_desc.hpp"
+#include "psum_runtime/macros.h"
 #include <cstddef>
 #include <unordered_map>
 #include <string>

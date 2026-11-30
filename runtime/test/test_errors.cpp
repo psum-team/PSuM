@@ -3,7 +3,7 @@
 // out whole -- beside the descriptor conventions and what the ports do when they succeed. Checked
 // against bin/psumrt.so. A check is a line: said by its number, with what was got and what was
 // wanted. Run by `make check`.
-#include "psum_runtime_api.h"
+#include "psum_runtime/psum_runtime_api.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>

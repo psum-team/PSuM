@@ -1,5 +1,5 @@
 // 2d axisymmetric charge-cloud expansion on the C runtime
-#include "psum_runtime_api.h"
+#include "psum_runtime/psum_runtime_api.h"
 #include <cmath>
 #include <cstdlib>
 #include <random>

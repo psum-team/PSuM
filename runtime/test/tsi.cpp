@@ -4,7 +4,7 @@
 #include <random>
 #include <string>
 #include <vector>
-#include "psum_runtime_api.h"
+#include "psum_runtime/psum_runtime_api.h"
 
 static double wrapL(double x, double L) {
     while (x < 0.0) x += L;

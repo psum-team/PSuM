@@ -2,10 +2,10 @@
 #define PSUM_RUNTIME_PARTICLE_VECTOR_MANAGER_HPP
 
 #include <psum/psum.hpp>
-#include "family.hpp"
-#include "family_manager.hpp"
-#include "status.hpp"
-#include "desc/particle_vector_desc.hpp"
+#include "engine/family.hpp"
+#include "engine/family_manager.hpp"
+#include "psum_runtime/status.hpp"
+#include "psum_runtime/desc/particle_vector_desc.hpp"
 #include <algorithm>
 #include <array>
 #include <filesystem>

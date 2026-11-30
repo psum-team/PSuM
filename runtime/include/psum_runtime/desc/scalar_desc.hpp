@@ -3,7 +3,7 @@
 
 #include <stddef.h>   /* size_t */
 #include <stdint.h>   /* the fixed-width integers */
-#include "../macros.h"
+#include "psum_runtime/macros.h"
 
 
 typedef struct psum_obj_scalar_desc {

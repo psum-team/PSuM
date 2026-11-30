@@ -8,9 +8,9 @@
 // The orders come from the universe.
 
 #include <psum/psum.hpp>
-#include "particle_operation.hpp"
-#include "status.hpp"
-#include "macros.h"
+#include "push/particle_operation.hpp"
+#include "psum_runtime/status.hpp"
+#include "psum_runtime/macros.h"
 #include <cmath>
 
 namespace psum_runtime {

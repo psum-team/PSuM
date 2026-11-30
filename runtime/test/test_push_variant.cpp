@@ -1,6 +1,6 @@
 #include <psum/psum.hpp>
 #include <iostream>
-#include "../src/particle_operation.hpp"
+#include "push/particle_operation.hpp"
 
 using namespace psum::prelude;
 using namespace psum_runtime;

@@ -3,7 +3,7 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
-#include "psum_runtime_api.h"
+#include "psum_runtime/psum_runtime_api.h"
 
 // Maxwellian x-velocity from plain rand(): sin(2 pi R) sqrt(-ln R) * sqrt(2 kT/m)
 static double maxwell_x(double T, double mass) {
