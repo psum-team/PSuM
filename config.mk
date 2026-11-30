@@ -29,6 +29,9 @@ USE_SYCL_MULTIGRID_GPU ?= 1
 USE_SYCL_MULTIGRID32F_GPU ?= 1
 
 USE_RUNTIME ?= 0
+# whether pypsum carries its part built on the runtime
+# follows USE_RUNTIME as default
+USE_RUNTIME_PYTHON ?= $(USE_RUNTIME)
 
 # --------------------------------------------------------------------
 # Load Local User Configuration (may not exist) 尝试加载本地用户配置

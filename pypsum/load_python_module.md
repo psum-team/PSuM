@@ -5,10 +5,13 @@
 在项目根目录下运行以下脚本。该脚本会在**仓库根目录**创建虚拟环境（`.pypsum_venv`），安装依赖（`pybind11`、`numpy`），并把模块编译到 `pypsum/bin`。
 
 ```bash
-cd pypsum/serialization
-chmod +x build.sh
+cd pypsum
 ./build.sh
 ```
+
+这里会编译 MasFile（`mas_file_py`）的部分。pypsum的主要功能，即PIC计算相关的功能，必须依赖运行库 `runtime/bin/psumrt.so`，它是PSuM整体构建流程的一部分，并由 `config.mk` 的 `USE_RUNTIME` 控制。
+对 `runtime/bin/psumrt.so` 的封装是纯 Python的，不用构建，由`config.mk`里的 `USE_RUNTIME_PYTHON`
+决定（默认跟随`USE_RUNTIME`）。
 
 ## 在 Python 中使用
 

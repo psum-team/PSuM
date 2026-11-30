@@ -5,11 +5,13 @@ English | [中文](load_python_module.md)
 Run this from the repository root:
 
 ```bash
-cd pypsum/serialization
-chmod +x build.sh
+cd pypsum
 ./build.sh
 ```
-The script creates .pypsum_venv/ in the repository root, installs pybind11 and numpy, and writes the compiled extension to pypsum/bin/.
+
+This compiles the MasFile part (`mas_file_py`). The main part of pypsum, the PIC computation, needs the runtime library `runtime/bin/psumrt.so`: it is part of PSuM's build as a whole and is controlled by `USE_RUNTIME` in `config.mk`.
+The wrapping of `runtime/bin/psumrt.so` is pure Python and needs no build; whether it is included is decided by `USE_RUNTIME_PYTHON` in `config.mk`
+(it follows `USE_RUNTIME` by default).
 
 ## Usage in Python
 
