@@ -11,6 +11,7 @@
 // The library-wide defaults come from compile definitions.
 
 #include <psum/psum.hpp>
+#include "macros.h"
 #include <cstdint>
 #include <tuple>
 #include <type_traits>
@@ -64,44 +65,7 @@ namespace psum_runtime {
         
     };
 
-    // Use compile-time definitions to configure the universe.
-    // If none are defined, the defaults are used.
-    #ifndef PSUM_POS_SCALAR
-    #define PSUM_POS_SCALAR double
-    #endif
-    #ifndef PSUM_VEL_SCALAR
-    #define PSUM_VEL_SCALAR double
-    #endif
-    #ifndef PSUM_E_ORDER
-    #define PSUM_E_ORDER 1
-    #endif
-    #ifndef PSUM_B_ORDER
-    #define PSUM_B_ORDER 1
-    #endif
-    #ifndef PSUM_DIM_MASK
-    #define PSUM_DIM_MASK 8
-    #endif
-    #ifndef PSUM_AUTO_WRAP
-    #define PSUM_AUTO_WRAP 0
-    #endif
-    #ifndef PSUM_ENABLE_FLOAT_FIELDS
-    #define PSUM_ENABLE_FLOAT_FIELDS 0
-    #endif
-
-    // the properties a particle of this build carries beyond pos/vel
-    // the following compile switchs control a preset scheme 
-    #ifndef PSUM_BIND_MASS
-    #define PSUM_BIND_MASS 0
-    #endif
-    #ifndef PSUM_BIND_CHARGE
-    #define PSUM_BIND_CHARGE 0
-    #endif
-    #ifndef PSUM_BIND_WEIGHT
-    #define PSUM_BIND_WEIGHT 0
-    #endif
-    #ifndef PSUM_BIND_SEED
-    #define PSUM_BIND_SEED 0
-    #endif
+    // the universe is configured by the PSUM_* definitions in macros.h
     using configured_bindings = typename universe_detail::without_void<std::tuple<
         std::conditional_t<PSUM_BIND_MASS != 0,     psum::tag::tag_bind<pt::mass, double>,              void>,
         std::conditional_t<PSUM_BIND_CHARGE != 0,   psum::tag::tag_bind<pt::charge, double>,            void>,

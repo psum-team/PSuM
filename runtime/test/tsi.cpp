@@ -24,12 +24,12 @@ int main() {
 
     const double lo[1] = {0.0}, up[1] = {length};
     const int nc[1] = {cell_num};
-    { psum_obj_grid_desc d = { .name="g", .dim=1, .lower={lo[0]}, .upper={up[0]}, .node_count={nc[0]} }; psum_engine_grid_create(e, &d); }
-    { psum_obj_field_desc d = { .name="cnt", .on_device=1, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE }; psum_engine_field_create(e, &d, "g"); }
-    { psum_obj_field_desc d = { .name="rho", .on_device=1, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE }; psum_engine_field_create(e, &d, "g"); }
-    { psum_obj_field_desc d = { .name="phi", .on_device=1, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE }; psum_engine_field_create(e, &d, "g"); }
-    { psum_obj_field_desc d = { .name="hr", .on_device=0, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE }; psum_engine_field_create(e, &d, "g"); }
-    { psum_obj_field_desc d = { .name="hphi", .on_device=0, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE }; psum_engine_field_create(e, &d, "g"); }
+    psum_obj_grid_desc g = { .name="g", .dim=1, .lower={lo[0]}, .upper={up[0]}, .node_count={nc[0]} }; psum_engine_grid_create(e, &g);
+    psum_obj_field_desc cnt = { .name="cnt", .on_device=1, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE }; psum_engine_field_create(e, &cnt, &g);
+    psum_obj_field_desc rho = { .name="rho", .on_device=1, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE }; psum_engine_field_create(e, &rho, &g);
+    psum_obj_field_desc phi = { .name="phi", .on_device=1, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE }; psum_engine_field_create(e, &phi, &g);
+    psum_obj_field_desc hr = { .name="hr", .on_device=0, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE }; psum_engine_field_create(e, &hr, &g);
+    psum_obj_field_desc hphi = { .name="hphi", .on_device=0, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE }; psum_engine_field_create(e, &hphi, &g);
 
     std::mt19937 gen(123456789);
     std::uniform_real_distribution<double> R(0.0, 1.0);
@@ -41,9 +41,9 @@ int main() {
                + VT * cos(2 * M_PI * R(gen)) * sqrt(-2 * log(R(gen)))
                + 0.1 * VT * sin(2 * M_PI * p / length * 2);
     }
-    { psum_obj_species_desc d = { .name="e", .dim=1, .has_global_mass=0, .global_mass=0, .has_global_charge=0, .global_charge=0, .has_global_weight=0, .global_weight=0 }; psum_engine_particles_create(e, &d); }
+    psum_obj_species_desc sp_e = { .name="e", .dim=1, .has_global_mass=0, .global_mass=0, .has_global_charge=0, .global_charge=0, .has_global_weight=0, .global_weight=0 }; psum_engine_particles_create(e, &sp_e);
     size_t accepted = 0;
-    psum_engine_particles_append_deposit(e, "e", N, pos.data(), vel.data(), "cnt", 0, 1.0, &accepted);
+    psum_engine_particles_append_deposit(e, &sp_e, N, pos.data(), vel.data(), &cnt, 0, 1.0, &accepted);
 
     const int bc[2] = {PSUM_BC_DIRICHLET, PSUM_BC_DIRICHLET};
     { psum_opt_poisson_desc d = { .solver_kind=PSUM_POISSON_1D, .bc_kinds=bc, .robin_center=NULL, .grid="g", .backend="native", .options=NULL, .epsilon=0.25 / M_PI };
@@ -52,34 +52,34 @@ int main() {
     psum_engine_poisson_set_bc_value(e, PSUM_POISSON_1D, 1, 0.0);
 
     for (int iter = 0; iter < iters; iter++) {
-        psum_engine_field_copy(e, "rho", "cnt");
-        psum_engine_deposit_to_density(e, "rho", PSUM_GEOMETRY_CARTESIAN, Q);
-        psum_engine_field_add(e, "rho", rho_bg);
-        psum_engine_host_field_copy(e, "hr", "rho");
-        psum_engine_poisson_solve_h(e, PSUM_POISSON_1D, "hr", "hphi");
-        psum_engine_field_copy(e, "phi", "hphi");
+        psum_engine_field_copy(e, &rho, &cnt);
+        psum_engine_deposit_to_density(e, &rho, PSUM_GEOMETRY_CARTESIAN, Q);
+        psum_engine_field_add(e, &rho, rho_bg);
+        psum_engine_field_copy(e, &hr, &rho);
+        psum_engine_poisson_solve(e, PSUM_POISSON_1D, &hr, &hphi);
+        psum_engine_field_copy(e, &phi, &hphi);
 
-        psum_engine_field_set_zero(e, "cnt");
+        psum_engine_field_set_zero(e, &cnt);
         { psum_opt_leapfrog_desc d = { .species="e", .e_field="phi", .e_id=0, .dt=dt, .deposit_field="cnt", .q_m=q_m, .deposit_weight=1.0 };
           psum_engine_leapfrog(e, &d); }
 
         size_t lc = 0; int ld = 0;
         psum_readback rb = { 0, 0, NULL, NULL };
-        if (psum_engine_leave_buffer_get(e, "e", &rb) == 0) { lc = rb.count; ld = rb.dim; }
+        if (psum_engine_leave_buffer_get(e, &sp_e, &rb) == 0) { lc = rb.count; ld = rb.dim; }
         if (lc > 0) {
             std::vector<double> lp(lc * ld), lv(lc * ld), wp(lc * ld), wv(lc * ld);
-            { psum_readback rb2 = { 0, 0, lp.data(), lv.data() }; psum_engine_leave_buffer_get(e, "e", &rb2); }
+            { psum_readback rb2 = { 0, 0, lp.data(), lv.data() }; psum_engine_leave_buffer_get(e, &sp_e, &rb2); }
             for (size_t k = 0; k < lc; k++) {
                 wp[k * ld] = wrapL(lp[k * ld], length);
                 wv[k * ld] = lv[k * ld];
             }
             size_t a = 0;
-            psum_engine_particles_append_deposit(e, "e", lc, wp.data(), wv.data(), "cnt", 0, 1.0, &a);
+            psum_engine_particles_append_deposit(e, &sp_e, lc, wp.data(), wv.data(), &cnt, 0, 1.0, &a);
         }
     }
 
-    psum_engine_species_save_mas(e, "e", "tsi_e.mas");
-    psum_engine_field_save_mas(e, "phi", "tsi_phi.mas");
+    psum_engine_species_save_mas(e, &sp_e, "tsi_e.mas");
+    psum_engine_field_save_mas(e, &phi, "tsi_phi.mas");
     psum_engine_destroy(e);
     return 0;
 }

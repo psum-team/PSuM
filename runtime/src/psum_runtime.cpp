@@ -1,3 +1,4 @@
+#include <filesystem>
 #include "psum_runtime_api.h"
 #include "psum_engine.hpp"
 
@@ -14,6 +15,19 @@ psum_engine_t psum_engine_create(void) {
         return new psum_engine_handle{};
     } catch (...) {
         return nullptr;   // no engine was made, and there is none to tell of it
+    }
+}
+
+/* NULL when no engine can be made: there is no such file (and none is made), or it is not a mas file */
+psum_engine_t psum_engine_restore(const char* file) {
+    std::error_code ec;
+    if (!file || !std::filesystem::exists(file, ec) || std::filesystem::is_directory(file, ec)) return nullptr;
+    try {
+        psum::serialization::mas_file probe(file);   // read here: a file that is not a mas file is refused
+        (void)probe.getHeads();
+        return new psum_engine_handle{engine_t(file)};
+    } catch (...) {
+        return nullptr;
     }
 }
 
@@ -49,87 +63,54 @@ int psum_engine_grid_create(psum_engine_t engine, psum_obj_grid_desc* grid) {
     return PSUM_ENG.checked([&] { return PSUM_ENG.create_grid(*grid); });
 }
 
-int psum_engine_field_create(psum_engine_t engine, psum_obj_field_desc* field, const char* grid_name) {
+int psum_engine_field_create(psum_engine_t engine, psum_obj_field_desc* field, const psum_obj_grid_desc* grid) {
     if (!engine) return PSUM_ERR_ARG;
     if (!field) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("field"); });
-    return PSUM_ENG.checked([&] { return PSUM_ENG.create_field(*field, grid_name); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.create_field(field, grid); });
 }
 
-int psum_engine_field_fill(psum_engine_t engine, const char* name, double value) {
+int psum_engine_field_fill(psum_engine_t engine, const psum_obj_field_desc* field, double value) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.fill_field(name, value); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.fill_field(field, value); });
 }
 
-int psum_engine_field_set_zero(psum_engine_t engine, const char* name) {
+int psum_engine_field_set_zero(psum_engine_t engine, const psum_obj_field_desc* field) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.zero_field(name); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.zero_field(field); });
 }
 
-int psum_engine_host_field_fill(psum_engine_t engine, const char* name, double value) {
+int psum_engine_deposit_to_density(psum_engine_t engine, const psum_obj_field_desc* field, int geometry, double scale) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.host_field_fill(name, value); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.deposit_to_density(field, geometry == PSUM_GEOMETRY_AXISYMMETRIC, scale); });
 }
 
-int psum_engine_host_field_set_zero(psum_engine_t engine, const char* name) {
-    if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.host_zero_field(name); });
-}
-
-int psum_engine_deposit_to_density(psum_engine_t engine, const char* name, int geometry, double scale) {
-    if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.deposit_to_density(name, geometry == PSUM_GEOMETRY_AXISYMMETRIC, scale); });
-}
-
-int psum_engine_species_save_mas(psum_engine_t engine, const char* species, const char* file) {
+int psum_engine_species_save_mas(psum_engine_t engine, const psum_obj_species_desc* species, const char* file) {
     if (!engine) return PSUM_ERR_ARG;
     if (!species || !file) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("species or file"); });
     return PSUM_ENG.checked([&] { return PSUM_ENG.species_save(species, file); });
 }
 
-int psum_engine_field_save_mas(psum_engine_t engine, const char* field, const char* file) {
+int psum_engine_field_save_mas(psum_engine_t engine, const psum_obj_field_desc* field, const char* file) {
     if (!engine) return PSUM_ERR_ARG;
     if (!field || !file) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("field or file"); });
     return PSUM_ENG.checked([&] { return PSUM_ENG.field_save(field, file); });
 }
 
-int psum_engine_host_field_save_mas(psum_engine_t engine, const char* field, const char* file) {
+int psum_engine_field_copy(psum_engine_t engine, const psum_obj_field_desc* dst, const psum_obj_field_desc* src) {
     if (!engine) return PSUM_ERR_ARG;
-    if (!field || !file) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("field or file"); });
-    return PSUM_ENG.checked([&] { return PSUM_ENG.host_field_save(field, file); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.field_copy(dst, src); });
 }
 
-int psum_engine_field_copy(psum_engine_t engine, const char* dst_name, const char* src_name) {
-    if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.field_copy(dst_name, src_name); });
-}
-
-int psum_engine_host_field_copy(psum_engine_t engine, const char* dst_name, const char* src_name) {
-    if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.host_field_copy(dst_name, src_name); });
-}
-
-int psum_engine_field_get_node(psum_engine_t engine, const char* name,
+int psum_engine_field_get_node(psum_engine_t engine, const psum_obj_field_desc* field,
                                const int* node_indices, double* value) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.field_get_node(name, node_indices, value); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.field_get_node(field, node_indices, value); });
 }
 
-int psum_engine_host_field_get_node(psum_engine_t engine, const char* name,
-                                    const int* node_indices, double* value) {
+int psum_engine_field_shape(psum_engine_t engine, const psum_obj_field_desc* field, psum_field_shape* shape) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.host_field_get_node(name, node_indices, value); });
-}
-
-int psum_engine_field_shape(psum_engine_t engine, const char* name, psum_field_shape* shape) {
-    if (!engine) return PSUM_ERR_ARG;
-    if (!name || !shape) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("name or shape"); });
-    return PSUM_ENG.checked([&] { return PSUM_ENG.field_shape(name, shape); });
-}
-
-int psum_engine_host_field_shape(psum_engine_t engine, const char* name, psum_field_shape* shape) {
-    if (!engine) return PSUM_ERR_ARG;
-    if (!name || !shape) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("name or shape"); });
-    return PSUM_ENG.checked([&] { return PSUM_ENG.host_field_shape(name, shape); });
+    if (!field || !shape) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("field or shape"); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.field_shape(field, shape); });
 }
 
 int psum_engine_particles_create(psum_engine_t engine, psum_obj_species_desc* species) {
@@ -144,36 +125,36 @@ int psum_engine_scalar_create(psum_engine_t engine, psum_obj_scalar_desc* scalar
     return PSUM_ENG.checked([&] { return PSUM_ENG.create_scalar(*scalar); });
 }
 
-int psum_engine_scalar_get_int(psum_engine_t engine, const char* name, int* out) {
+int psum_engine_scalar_get_int(psum_engine_t engine, const psum_obj_scalar_desc* scalar, int* out) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.scalar_get_int(name, out); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.scalar_get_int(scalar, out); });
 }
 
-int psum_engine_scalar_get_double(psum_engine_t engine, const char* name, double* out) {
+int psum_engine_scalar_get_double(psum_engine_t engine, const psum_obj_scalar_desc* scalar, double* out) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.scalar_get_double(name, out); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.scalar_get_double(scalar, out); });
 }
 
-int psum_engine_scalar_set_int(psum_engine_t engine, const char* name, int value) {
+int psum_engine_scalar_set_int(psum_engine_t engine, const psum_obj_scalar_desc* scalar, int value) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.scalar_set_int(name, value); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.scalar_set_int(scalar, value); });
 }
 
-int psum_engine_scalar_set_double(psum_engine_t engine, const char* name, double value) {
+int psum_engine_scalar_set_double(psum_engine_t engine, const psum_obj_scalar_desc* scalar, double value) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.scalar_set_double(name, value); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.scalar_set_double(scalar, value); });
 }
 
-int psum_engine_scalar_get(psum_engine_t engine, const char* name, psum_scalar_value* out) {
+int psum_engine_scalar_get(psum_engine_t engine, const psum_obj_scalar_desc* scalar, psum_scalar_value* out) {
     if (!engine) return PSUM_ERR_ARG;
-    if (!name || !out) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("name or out"); });
-    return PSUM_ENG.checked([&] { return PSUM_ENG.scalar_get(name, out); });
+    if (!scalar || !out) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("scalar or out"); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.scalar_get(scalar, out); });
 }
 
-int psum_engine_scalar_set(psum_engine_t engine, const char* name, const psum_scalar_value* value) {
+int psum_engine_scalar_set(psum_engine_t engine, const psum_obj_scalar_desc* scalar, const psum_scalar_value* value) {
     if (!engine) return PSUM_ERR_ARG;
-    if (!name || !value) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("name or value"); });
-    return PSUM_ENG.checked([&] { return PSUM_ENG.scalar_set(name, value); });
+    if (!scalar || !value) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("scalar or value"); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.scalar_set(scalar, value); });
 }
 
 int psum_engine_scalar_desc_get(psum_engine_t engine, const char* name, psum_obj_scalar_desc* out) {
@@ -185,15 +166,6 @@ int psum_engine_grid_desc_get(psum_engine_t engine, const char* name, psum_obj_g
     if (!engine) return PSUM_ERR_ARG;
     if (!name || !out) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("name or out"); });
     return PSUM_ENG.checked([&] { return PSUM_ENG.grid_desc_get(name, out); });
-}
-
-int psum_engine_field_create_on_grid(psum_engine_t engine,
-                                     const char* field_name, const char* grid_name,
-                                     int quantity_size, int scalar_kind, int on_device,
-                                     psum_obj_field_desc* out) {
-    if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.create_field_from_params(field_name, grid_name, quantity_size,
-                                                             scalar_kind, on_device, out); });
 }
 
 int psum_engine_species_desc_get(psum_engine_t engine, const char* name, psum_obj_species_desc* out) {
@@ -220,29 +192,29 @@ int psum_engine_particle_vector_desc_get(psum_engine_t engine, const char* name,
     return PSUM_ENG.checked([&] { return PSUM_ENG.particle_vector_desc_get(name, out); });
 }
 
-int psum_engine_particle_vector_count(psum_engine_t engine, const char* name, size_t* count) {
+int psum_engine_particle_vector_count(psum_engine_t engine, const psum_obj_particle_vector_desc* vector, size_t* count) {
     if (!engine) return PSUM_ERR_ARG;
-    if (!name || !count) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("name or count"); });
-    return PSUM_ENG.checked([&] { return PSUM_ENG.particle_vector_count(name, count); });
+    if (!vector || !count) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("vector or count"); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.particle_vector_count(vector, count); });
 }
 
-int psum_engine_species_insert(psum_engine_t engine, const char* species,
+int psum_engine_species_insert(psum_engine_t engine, const psum_obj_species_desc* species,
                                const psum_obj_particle_vector_desc* particles) {
     if (!engine) return PSUM_ERR_ARG;
     if (!species || !particles) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("species or particles"); });
     return PSUM_ENG.checked([&] { return PSUM_ENG.species_insert(species, particles); });
 }
 
-int psum_engine_particle_vector_load_mas(psum_engine_t engine, const char* name, const char* file) {
+int psum_engine_particle_vector_load_mas(psum_engine_t engine, const psum_obj_particle_vector_desc* vector, const char* file) {
     if (!engine) return PSUM_ERR_ARG;
-    if (!name || !file) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("name or file"); });
-    return PSUM_ENG.checked([&] { return PSUM_ENG.particle_vector_load_mas(name, file); });
+    if (!vector || !file) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("vector or file"); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.particle_vector_load_mas(vector, file); });
 }
 
-int psum_engine_particle_vector_save_mas(psum_engine_t engine, const char* name, const char* file) {
+int psum_engine_particle_vector_save_mas(psum_engine_t engine, const psum_obj_particle_vector_desc* vector, const char* file) {
     if (!engine) return PSUM_ERR_ARG;
-    if (!name || !file) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("name or file"); });
-    return PSUM_ENG.checked([&] { return PSUM_ENG.particle_vector_save_mas(name, file); });
+    if (!vector || !file) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("vector or file"); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.particle_vector_save_mas(vector, file); });
 }
 
 int psum_engine_particle_mas_prototype(psum_engine_t engine, int dim, const char* file) {
@@ -257,57 +229,57 @@ int psum_engine_particle_vector_mas_prototype(psum_engine_t engine, int dim, con
     return PSUM_ENG.checked([&] { return PSUM_ENG.particle_vector_mas_template(dim, file); });
 }
 
-int psum_engine_particles_append(psum_engine_t engine, const char* name,
+int psum_engine_particles_append(psum_engine_t engine, const psum_obj_species_desc* species,
                                  const double* pos, const double* vel) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.append_particle(name, pos, vel); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.append_particle(species, pos, vel); });
 }
 
-int psum_engine_particles_append_deposit(psum_engine_t engine, const char* name,
+int psum_engine_particles_append_deposit(psum_engine_t engine, const psum_obj_species_desc* species,
                                          size_t count, const double* pos, const double* vel,
-                                         const char* deposit_field, int e_id, double weight,
+                                         const psum_obj_field_desc* deposit_field, int e_id, double weight,
                                          size_t* accepted) {
     if (!engine) return PSUM_ERR_ARG;
-    if (!name) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("name"); });
-    return PSUM_ENG.checked([&] { return PSUM_ENG.particles_append_deposit(name, count, pos, vel,
+    if (!species) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("species"); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.particles_append_deposit(species, count, pos, vel,
                                              deposit_field, e_id, weight, accepted); });
 }
 
-int psum_engine_particles_append_n(psum_engine_t engine, const char* name,
+int psum_engine_particles_append_n(psum_engine_t engine, const psum_obj_species_desc* species,
                                    size_t count, const double* pos, const double* vel) {
     if (!engine) return PSUM_ERR_ARG;
-    if (!name) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("name"); });
-    return PSUM_ENG.checked([&] { return PSUM_ENG.append_particles(name, count, pos, vel); });
+    if (!species) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("species"); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.append_particles(species, count, pos, vel); });
 }
 
-int psum_engine_particles_count(psum_engine_t engine, const char* name, size_t* count) {
+int psum_engine_particles_count(psum_engine_t engine, const psum_obj_species_desc* species, size_t* count) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.particles_count(name, count); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.particles_count(species, count); });
 }
 
-int psum_engine_particles_size(psum_engine_t engine, const char* name, size_t* count, int* dim) {
+int psum_engine_particles_size(psum_engine_t engine, const psum_obj_species_desc* species, size_t* count, int* dim) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.particles_size(name, count, dim); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.particles_size(species, count, dim); });
 }
 
-int psum_engine_particles_compress(psum_engine_t engine, const char* name) {
+int psum_engine_particles_compress(psum_engine_t engine, const psum_obj_species_desc* species) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.particles_compress(name); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.particles_compress(species); });
 }
 
-int psum_engine_particles_get(psum_engine_t engine, const char* name, size_t index,
+int psum_engine_particles_get(psum_engine_t engine, const psum_obj_species_desc* species, size_t index,
                               double* pos, double* vel) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.particles_get(name, index, pos, vel); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.particles_get(species, index, pos, vel); });
 }
 
-int psum_engine_particles_get_all(psum_engine_t engine, const char* name,
+int psum_engine_particles_get_all(psum_engine_t engine, const psum_obj_species_desc* species,
                                   double* pos, double* vel) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.particles_get_all(name, pos, vel); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.particles_get_all(species, pos, vel); });
 }
 
-int psum_engine_leave_buffer_get(psum_engine_t engine, const char* species, psum_readback* out) {
+int psum_engine_leave_buffer_get(psum_engine_t engine, const psum_obj_species_desc* species, psum_readback* out) {
     if (!engine) return PSUM_ERR_ARG;
     if (!species || !out) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("species or out"); });
     return PSUM_ENG.checked([&] { return PSUM_ENG.leave_buffer_get(species, out); });
@@ -325,24 +297,14 @@ int psum_engine_queue_info(psum_engine_t engine, psum_queue_info* info) {
     return PSUM_ENG.checked([&] { return PSUM_ENG.queue_info(info); });
 }
 
-int psum_engine_field_add(psum_engine_t engine, const char* name, double value) {
+int psum_engine_field_add(psum_engine_t engine, const psum_obj_field_desc* field, double value) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.field_add(name, value); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.field_add(field, value); });
 }
 
-int psum_engine_host_field_add(psum_engine_t engine, const char* name, double value) {
-    if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.host_field_add(name, value); });
-}
-
-int psum_engine_field_add_field(psum_engine_t engine, const char* dst, const char* src) {
+int psum_engine_field_add_field(psum_engine_t engine, const psum_obj_field_desc* dst, const psum_obj_field_desc* src) {
     if (!engine) return PSUM_ERR_ARG;
     return PSUM_ENG.checked([&] { return PSUM_ENG.field_add_field(dst, src); });
-}
-
-int psum_engine_host_field_add_field(psum_engine_t engine, const char* dst, const char* src) {
-    if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.host_field_add_field(dst, src); });
 }
 
 int psum_engine_deposit(psum_engine_t engine, const psum_opt_deposit_desc* deposit) {
@@ -381,21 +343,20 @@ int psum_engine_poisson_set_bc_value(psum_engine_t engine, int solver_kind,
     return PSUM_ENG.checked([&] { return PSUM_ENG.poisson_set_bc_value(solver_kind, boundary_index, value); });
 }
 
-int psum_engine_poisson_set_body_value(psum_engine_t engine, const char* name, double value) {
+int psum_engine_poisson_set_body_value(psum_engine_t engine, const psum_obj_scalar_desc* conductor, double value) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.poisson_set_body_value(name, value); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.poisson_set_body_value(conductor, value); });
 }
 
-int psum_engine_poisson_solve_d(psum_engine_t engine, int solver_kind,
-                                const char* rho_name, const char* phi_name) {
+int psum_engine_poisson_solve(psum_engine_t engine, int solver_kind,
+                                const psum_obj_field_desc* rho, const psum_obj_field_desc* phi) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.poisson_solve_d(solver_kind, rho_name, phi_name); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.poisson_solve(solver_kind, rho, phi); });
 }
 
-int psum_engine_poisson_solve_h(psum_engine_t engine, int solver_kind,
-                                const char* rho_name, const char* phi_name) {
+int psum_engine_save(psum_engine_t engine, const char* file) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.poisson_solve_h(solver_kind, rho_name, phi_name); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.save_all(file); });
 }
 
 } // extern "C"

@@ -24,16 +24,29 @@ namespace psum_runtime {
     inline constexpr int particle_dim_v = std::remove_reference_t<
         decltype(psum::tag::get<pt::position>(std::declval<Particle&>()))>::RowsAtCompileTime;
 
+    // a particle vector is a std::vector<P> on the host or a device_vector<P> on the device
+    template <typename T> struct is_device_vector : std::false_type {};
+    template <typename T> struct is_device_vector<psum::particle_container::device_vector<T>> : std::true_type {};
+
+    // the key of a family entry: twice the dimension of its particles, plus 1 for the device
+    constexpr int vector_key_of(int dim, bool on_device) { return dim * 2 + (on_device ? 1 : 0); }
+    template <int Dim, int OnDevice>
+    inline constexpr int vector_key = vector_key_of(Dim, OnDevice != 0);
+
     template <typename Universe, int D>
     using particle_vector_entry = std::conditional_t<Universe::has_dim(D),
-        type_list<keyed_type<D, std::vector<typename Universe::template particle<D>>>>, type_list<>>;
+        type_list<keyed_type<vector_key<D, 0>, std::vector<typename Universe::template particle<D>>>,
+                  keyed_type<vector_key<D, 1>, psum::particle_container::device_vector<typename Universe::template particle<D>>>>,
+        type_list<>>;
+
     template <typename Universe>
-    struct particle_vector_family : type_list_cat<typename type_list_cat<particle_vector_entry<Universe, 1>,
-                                                                      particle_vector_entry<Universe, 2>>::type,
-                                              particle_vector_entry<Universe, 3>> {
-        using base_list = typename type_list_cat<
-            typename type_list_cat<particle_vector_entry<Universe, 1>, particle_vector_entry<Universe, 2>>::type,
-            particle_vector_entry<Universe, 3>>::type;
+    using particle_vector_list = typename type_list_cat<typename type_list_cat<particle_vector_entry<Universe, 1>,
+                                                                                   particle_vector_entry<Universe, 2>>::type,
+                                                           particle_vector_entry<Universe, 3>>::type;
+
+    template <typename Universe>
+    struct particle_vector_family : particle_vector_list<Universe> {
+        using base_list = particle_vector_list<Universe>;
     };
 
     // particle_vector_manager is parameterized by the universe: the particle
@@ -43,14 +56,16 @@ namespace psum_runtime {
     public:
         using status = psum_status;
 
-        particle_vector_manager(serialization::object_manager& mng) : vectors_(mng, "particle_vector") {}
+        particle_vector_manager(serialization::object_manager& mng, sycl::queue& q)
+            : q_(q), vectors_(mng, "particle_vector") {}
 
         status report(failure& f, int code, const char* name) const { return vectors_.report(f, code, name); }
 
         // ---------------- query / access ----------------
         bool exists(const char* name) const { return vectors_.exists(name); }
 
-        // fn(dim_constant, vector) on the vector under `name`, with the concrete dimension of the particles it holds
+        // fn(dim_constant, vector) on the vector under `name`, with the concrete dimension of the
+        // particles it holds. The vector is a std::vector<P> or a device_vector<P>: is_device_vector tells
         template <typename F>
         status dispatch(const char* name, failure& f, F&& fn) {
             return vectors_.dispatch(name, f, [&](auto& v) {
@@ -64,16 +79,20 @@ namespace psum_runtime {
         status check(const psum_obj_particle_vector_desc& d) const { return vectors_.check(d); }
         status create(failure& f, psum_obj_particle_vector_desc* d) const { return vectors_.create(f, d); }
 
-        // fn(vector) on an EMPTY vector of dimension `dim`, whichever type the family holds for it.
+
+        // fn(vector) on an EMPTY host vector of dimension `dim`, whichever type the family holds for it
         template <typename F>
         status for_dim(failure& f, int dim, const char* name, F&& fn) const {
             status r = PSUM_OK;
             bool done = false;
             [&] <typename... Ts> (type_list<Ts...>) {
                 ([&] {
-                    if (!done && Ts::key == dim) {
-                        r = status(fn(typename Ts::type{}));     // what fn says is what is reported
-                        done = true;
+                    // the host entry of a dimension stands for both: a device_vector needs a queue to be made
+                    if constexpr (!is_device_vector<typename Ts::type>::value) {
+                        if (!done && Ts::key == vector_key_of(dim, false)) {
+                            r = status(fn(typename Ts::type{}));
+                            done = true;
+                        }
                     }
                 }(), ...);
             }(family_types_t<particle_vector_family<Universe>>{});
@@ -129,6 +148,7 @@ namespace psum_runtime {
         }
 
     private:
+        sycl::queue& q_;
         family_manager<particle_vector_family<Universe>> vectors_;
 
         // a file the vector could not be made of, or written to: said with its name and the reason
@@ -218,6 +238,16 @@ namespace psum_runtime {
         }
 
         template <typename Particle>
+        status load_particle_vector(psum::particle_container::device_vector<Particle>& v, const char* path, failure& f) {
+            std::vector<Particle> loaded;
+            const status r = load_particle_vector(loaded, path, f);
+            if (r) return r;
+            v = psum::particle_container::device_vector<Particle>(q_, loaded);
+            v.reserve(loaded.size() * 1.2);
+            return PSUM_OK;
+        }
+
+        template <typename Particle>
         status save_particle_vector(const std::vector<Particle>& v, const char* name, const char* path, failure& f) {
             try {
                 serialization::mas_file fp(path, serialization::mas_file::replaceMode);
@@ -227,27 +257,34 @@ namespace psum_runtime {
             }
             return report_io_err(f, path, "the file could not be written");
         }
+
+        template <typename Particle>
+        status save_particle_vector(const psum::particle_container::device_vector<Particle>& v, const char* name, const char* path, failure& f) {
+            return save_particle_vector(v.to_host(), name, path, f);
+        }
     };
 
-    // particle vector desc  <->  the vector<particle<Dim>> family.
+    // particle vector desc  <->  the family of std::vector<P> and device_vector<P>.
     // Declared after the manager: that one is a template, so its bodies are
     // compiled where they are used.
     template <typename Universe>
     struct desc_family_protocol<psum_obj_particle_vector_desc, particle_vector_family<Universe>> {
         using protocol = void;
 
-        // the descriptor's TYPE invariant (dim) IS the family key
-        static constexpr int key(const psum_obj_particle_vector_desc& d) { return d.dim; }
+        // the descriptor's TYPE invariants (dim, on_device) ARE the family key
+        static constexpr int key(const psum_obj_particle_vector_desc& d) { return vector_key_of(d.dim, d.on_device != 0); }
 
         template <typename Obj>
         static void extract(const Obj&, psum_obj_particle_vector_desc& d) {
             d.dim = particle_dim_v<typename Obj::value_type>;
+            d.on_device = is_device_vector<Obj>::value ? 1 : 0;
         }
 
-        // the dimension is the only invariant: the particles a vector holds
-        // are its content, read and written at any time
+        // the dimension and the side are the invariants: the particles a vector
+        // holds are its content, read and written at any time
         static equality equal(const psum_obj_particle_vector_desc& real, const psum_obj_particle_vector_desc& d) {
-            return real.dim == d.dim ? equality::same : equality::type_diff;
+            if (real.dim != d.dim) return equality::type_diff;
+            return (real.on_device != 0) == (d.on_device != 0) ? equality::same : equality::type_diff;
         }
 
         // a new vector is empty: its particles come afterwards, from a file

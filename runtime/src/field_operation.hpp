@@ -16,6 +16,7 @@
 
 #include <psum/psum.hpp>
 #include "field_manager.hpp"
+#include "macros.h"
 #include <array>
 #include <utility>
 
@@ -47,7 +48,6 @@ namespace psum_runtime {
         }
 
         status field_get_node(failure& fail, const char* name, const int* node_indices, double* value) {
-            if (!name || !node_indices || !value) return null_argument(fail, "name or node_indices or value");
             return fields_.dispatch_field(name, fail, [&](auto& f) {
                 using F = std::remove_cvref_t<decltype(f)>;
                 std::array<int, F::Dimension> idx;
@@ -58,13 +58,14 @@ namespace psum_runtime {
                 }(std::make_integer_sequence<int, F::Dimension>{});
                 if (!in_range) return PSUM_ERR_ARG;
                 for (int d = 0; d < F::Dimension; d++) idx[d] = node_indices[d];
-                auto host = f.getContent().to_host();
                 size_t linear = f.getGrid().n2i({idx});
+                typename F::Value node{};
+                f.getQueue().memcpy(&node, f.data() + linear, sizeof node).wait();
                 if constexpr (F::QuantitySize == 1)
-                    *value = double(host[linear]);
+                    *value = double(node);
                 else
                     for (int c = 0; c < F::QuantitySize; c++)
-                        value[c] = double(host[linear][c]);
+                        value[c] = double(node[c]);
                 return PSUM_OK;
             });
         }
@@ -78,7 +79,7 @@ namespace psum_runtime {
                     ((node_counts[D] = f.getGrid().template numCells<D>() + 1), ...);
                 }(std::make_integer_sequence<int, F::Dimension>{});
                 *quantity_size = F::QuantitySize;
-                *scalar_kind = std::is_same_v<typename F::Scalar, float> ? 1 : 0;
+                *scalar_kind = std::is_same_v<typename F::Scalar, float> ? PSUM_SCALAR_FLOAT : PSUM_SCALAR_DOUBLE;
                 return PSUM_OK;
             });
         }
@@ -96,7 +97,6 @@ namespace psum_runtime {
         }
 
         status host_field_get_node(failure& fail, const char* name, const int* node_indices, double* value) {
-            if (!name || !node_indices || !value) return null_argument(fail, "name or node_indices or value");
             return fields_.dispatch_host_field(name, fail, [&](auto& f) {
                 return host_get_node(f, node_indices, value);
             });
@@ -111,7 +111,7 @@ namespace psum_runtime {
                     ((node_counts[D] = f.getGrid().template numCells<D>() + 1), ...);
                 }(std::make_integer_sequence<int, F::Dimension>{});
                 *quantity_size = F::QuantitySize;
-                *scalar_kind = std::is_same_v<typename F::Scalar, float> ? 1 : 0;
+                *scalar_kind = std::is_same_v<typename F::Scalar, float> ? PSUM_SCALAR_FLOAT : PSUM_SCALAR_DOUBLE;
                 return PSUM_OK;
             });
         }
@@ -154,16 +154,7 @@ namespace psum_runtime {
         status add_field(failure& fail, const char* name, double value) {
             if (!name) return null_argument(fail, "name");
             return fields_.dispatch_field(name, fail, [&](auto& fld) {
-                using F = std::remove_cvref_t<decltype(fld)>;
-                auto host = fld.getContent().to_host();
-                for (auto& v : host) {
-                    if constexpr (F::QuantitySize == 1)
-                        v = typename F::Scalar(double(v) + value);
-                    else
-                        for (int c = 0; c < F::QuantitySize; c++)
-                            v[c] = typename F::Scalar(double(v[c]) + value);
-                }
-                fld.copy(host);
+                add_value(fld, value);
                 return PSUM_OK;
             });
         }
@@ -171,188 +162,8 @@ namespace psum_runtime {
         status host_add_field(failure& fail, const char* name, double value) {
             if (!name) return null_argument(fail, "name");
             return fields_.dispatch_host_field(name, fail, [&](auto& fld) {
-                using F = std::remove_cvref_t<decltype(fld)>;
-                auto host = fld.getContent();
-                for (auto& v : host) {
-                    if constexpr (F::QuantitySize == 1)
-                        v = typename F::Scalar(double(v) + value);
-                    else
-                        for (int c = 0; c < F::QuantitySize; c++)
-                            v[c] = typename F::Scalar(double(v[c]) + value);
-                }
-                fld.copy(host);
+                add_value(fld, value);
                 return PSUM_OK;
-            });
-        }
-
-        // dst += src element-wise (both device fields; dims/QS must match)
-        status add_field_from(failure& fail, const char* dst_name, const char* src_name) {
-            if (!dst_name || !src_name) return null_argument(fail, "dst_name or src_name");
-            return fields_.dispatch_field(dst_name, fail, [&](auto& dst) {
-                return fields_.dispatch_field(src_name, fail, [&](auto& src) {
-                    using D = std::remove_cvref_t<decltype(dst)>;
-                    using S = std::remove_cvref_t<decltype(src)>;
-                    if constexpr (D::Dimension == S::Dimension &&
-                                    D::QuantitySize == S::QuantitySize) {
-                        auto hs = src.getContent().to_host();
-                        auto hd = dst.getContent().to_host();
-                        for (size_t k = 0; k < hd.size(); k++) {
-                            if constexpr (D::QuantitySize == 1)
-                                hd[k] = typename D::Scalar(double(hd[k]) + double(hs[k]));
-                            else
-                                for (int c = 0; c < D::QuantitySize; c++)
-                                    hd[k][c] = typename D::Scalar(double(hd[k][c]) + double(hs[k][c]));
-                        }
-                        dst.copy(hd);
-                        return PSUM_OK;
-                    } else
-                        return PSUM_ERR_ARG;
-                });
-            });
-        }
-
-        // host twin; the source may live in EITHER window (host or
-        // device) — the device fallback stages through the host
-        status host_add_field_from(failure& fail, const char* dst_name, const char* src_name) {
-            if (!dst_name || !src_name) return null_argument(fail, "dst_name or src_name");
-            return fields_.dispatch_host_field(dst_name, fail, [&](auto& dst) {
-                // the first side's word is kept apart: a miss there is no failure of this call
-                failure first;
-                status r = fields_.dispatch_host_field(src_name, first, [&](auto& src) {
-                    using D = std::remove_cvref_t<decltype(dst)>;
-                    using S = std::remove_cvref_t<decltype(src)>;
-                    if constexpr (D::Dimension == S::Dimension &&
-                                    D::QuantitySize == S::QuantitySize) {
-                        auto hs = src.getContent();
-                        auto hd = dst.getContent();
-                        for (size_t k = 0; k < hd.size(); k++) {
-                            if constexpr (D::QuantitySize == 1)
-                                hd[k] = typename D::Scalar(double(hd[k]) + double(hs[k]));
-                            else
-                                for (int c = 0; c < D::QuantitySize; c++)
-                                    hd[k][c] = typename D::Scalar(double(hd[k][c]) + double(hs[k][c]));
-                        }
-                        dst.copy(hd);
-                        return PSUM_OK;
-                    } else
-                        return PSUM_ERR_ARG;
-                });
-                if (r != PSUM_ERR_NOT_FOUND) { fail = std::move(first); return r; }
-                return fields_.dispatch_field(src_name, fail, [&](auto& src) {
-                    using D = std::remove_cvref_t<decltype(dst)>;
-                    using S = std::remove_cvref_t<decltype(src)>;
-                    if constexpr (D::Dimension == S::Dimension &&
-                                    D::QuantitySize == S::QuantitySize) {
-                        auto hs = src.getContent().to_host();
-                        auto hd = dst.getContent();
-                        for (size_t k = 0; k < hd.size(); k++) {
-                            if constexpr (D::QuantitySize == 1)
-                                hd[k] = typename D::Scalar(double(hd[k]) + double(hs[k]));
-                            else
-                                for (int c = 0; c < D::QuantitySize; c++)
-                                    hd[k][c] = typename D::Scalar(double(hd[k][c]) + double(hs[k][c]));
-                        }
-                        dst.copy(hd);
-                        return PSUM_OK;
-                    } else
-                        return PSUM_ERR_ARG;
-                });
-            });
-        }
-
-        status field_copy(failure& fail, const char* dst_name, const char* src_name) {
-            if (!dst_name || !src_name) return null_argument(fail, "dst_name or src_name");
-            return fields_.dispatch_field(dst_name, fail, [&](auto& dst) {
-                // the source may live in EITHER window (device or host)
-                // the first side's word is kept apart: a miss there is no failure of this call
-                failure first;
-                status r = fields_.dispatch_field(src_name, first, [&](auto& src) {
-                    using D = std::remove_cvref_t<decltype(dst)>;
-                    using S = std::remove_cvref_t<decltype(src)>;
-                    if constexpr (D::Dimension == S::Dimension &&
-                                    D::QuantitySize == S::QuantitySize) {
-                        auto hs = src.getContent().to_host();
-                        std::vector<typename D::Value> hd(hs.size());
-                        for (size_t k = 0; k < hs.size(); k++) {
-                            if constexpr (D::QuantitySize == 1)
-                                hd[k] = typename D::Scalar(hs[k]);
-                            else
-                                for (int c = 0; c < D::QuantitySize; c++)
-                                    hd[k][c] = typename D::Scalar(hs[k][c]);
-                        }
-                        dst.copy(hd);
-                        return PSUM_OK;
-                    } else
-                        return PSUM_ERR_ARG;
-                });
-                if (r != PSUM_ERR_NOT_FOUND) { fail = std::move(first); return r; }
-                return fields_.dispatch_host_field(src_name, fail, [&](auto& src) {
-                    using D = std::remove_cvref_t<decltype(dst)>;
-                    using S = std::remove_cvref_t<decltype(src)>;
-                    if constexpr (D::Dimension == S::Dimension &&
-                                    D::QuantitySize == S::QuantitySize) {
-                        auto hs = src.getContent();
-                        std::vector<typename D::Value> hd(hs.size());
-                        for (size_t k = 0; k < hs.size(); k++) {
-                            if constexpr (D::QuantitySize == 1)
-                                hd[k] = typename D::Scalar(hs[k]);
-                            else
-                                for (int c = 0; c < D::QuantitySize; c++)
-                                    hd[k][c] = typename D::Scalar(hs[k][c]);
-                        }
-                        dst.copy(hd);
-                        return PSUM_OK;
-                    } else
-                        return PSUM_ERR_ARG;
-                });
-            });
-        }
-
-        status host_field_copy(failure& fail, const char* dst_name, const char* src_name) {
-            if (!dst_name || !src_name) return null_argument(fail, "dst_name or src_name");
-            return fields_.dispatch_host_field(dst_name, fail, [&](auto& dst) {
-                // the source may live in EITHER window (host or device)
-                // the first side's word is kept apart: a miss there is no failure of this call
-                failure first;
-                status r = fields_.dispatch_host_field(src_name, first, [&](auto& src) {
-                    using D = std::remove_cvref_t<decltype(dst)>;
-                    using S = std::remove_cvref_t<decltype(src)>;
-                    if constexpr (D::Dimension == S::Dimension &&
-                                    D::QuantitySize == S::QuantitySize) {
-                        auto hs = src.getContent();
-                        std::vector<typename D::Value> hd(hs.size());
-                        for (size_t k = 0; k < hs.size(); k++) {
-                            if constexpr (D::QuantitySize == 1)
-                                hd[k] = typename D::Scalar(hs[k]);
-                            else
-                                for (int c = 0; c < D::QuantitySize; c++)
-                                    hd[k][c] = typename D::Scalar(hs[k][c]);
-                        }
-                        dst.copy(hd);
-                        return PSUM_OK;
-                    } else
-                        return PSUM_ERR_ARG;
-                });
-                if (r != PSUM_ERR_NOT_FOUND) { fail = std::move(first); return r; }
-                return fields_.dispatch_field(src_name, fail, [&](auto& src) {
-                    using D = std::remove_cvref_t<decltype(dst)>;
-                    using S = std::remove_cvref_t<decltype(src)>;
-                    if constexpr (D::Dimension == S::Dimension &&
-                                    D::QuantitySize == S::QuantitySize) {
-                        auto hs = src.getContent().to_host();
-                        std::vector<typename D::Value> hd(hs.size());
-                        for (size_t k = 0; k < hs.size(); k++) {
-                            if constexpr (D::QuantitySize == 1)
-                                hd[k] = typename D::Scalar(hs[k]);
-                            else
-                                for (int c = 0; c < D::QuantitySize; c++)
-                                    hd[k][c] = typename D::Scalar(hs[k][c]);
-                        }
-                        dst.copy(hd);
-                        return PSUM_OK;
-                    } else
-                        return PSUM_ERR_ARG;
-                });
             });
         }
 
@@ -432,7 +243,162 @@ namespace psum_runtime {
                 for (int c = 0; c < F::QuantitySize; c++)
                     value[c] = double(f.data()[linear][c]);
             return PSUM_OK;
-        }    };
+        }
+
+
+        template <typename DeviceSide, typename HostSide>
+        status either(failure& fail, DeviceSide&& device_side, HostSide&& host_side) {
+            failure first;
+            const status r = device_side(first);
+            if (r == PSUM_ERR_NOT_FOUND) return host_side(fail);
+            if (r) merge_failure(fail, first);
+            return r;
+        }
+        template <typename Dst, typename F>
+        status from(Dst& dst, const char* src_name, failure& fail, F&& fn) {
+            return either(fail,
+                [&](failure& f) { return fields_.dispatch_field(src_name, f, [&](auto& src) { return fn(dst, src); }); },
+                [&](failure& f) { return fields_.dispatch_host_field(src_name, f, [&](auto& src) { return fn(dst, src); }); });
+        }
+        // dst += src, dst = src: dst and src of either window, each said by its family when absent
+        template <typename F>
+        status through(const char* dst_name, const char* src_name, failure& fail, F&& fn) {
+            return either(fail,
+                [&](failure& f) { return fields_.dispatch_field(dst_name, f, [&](auto& dst) { return from(dst, src_name, f, fn); }); },
+                [&](failure& f) { return fields_.dispatch_host_field(dst_name, f, [&](auto& dst) { return from(dst, src_name, f, fn); }); });
+        }
+        static void merge_failure(failure& fail, const failure& first) {
+            if (fail.code == PSUM_OK) fail.code = first.code;
+            fail.notes.insert(fail.notes.end(), first.notes.begin(), first.notes.end());
+        }
+
+        // operators in dispatched function
+        template <typename T>
+        using is_host_field = typename field_manager<Universe>::template is_host_field<T>;
+
+        template <typename V, typename W>
+        static void plus(V& v, const W& s) {
+            if constexpr (std::is_arithmetic_v<V>) v = V(double(v) + double(s));
+            else for (int c = 0; c < int(v.size()); c++) v[c] = typename V::Scalar(double(v[c]) + double(s[c]));
+        }
+        template <typename V, typename W>
+        static void convert(V& v, const W& s) {
+            if constexpr (std::is_arithmetic_v<V>) v = V(s);
+            else for (int c = 0; c < int(v.size()); c++) v[c] = typename V::Scalar(s[c]);
+        }
+        // a field's nodes as the host reads them: where a host field lies, a copy of a device field
+        template <typename F>
+        static auto host_view(F& f) {
+            if constexpr (is_host_field<F>::value) return f.data();
+            else return f.getContent().to_host();
+        }
+
+        // f += value on every node: a kernel on the device, a loop where a host field lies
+        template <typename F>
+        static void add_value(F& f, double value) {
+            using Value = typename F::Value;
+            const auto add = [value](size_t, Value& v) {
+                if constexpr (std::is_arithmetic_v<Value>) v = typename F::Scalar(double(v) + value);
+                else for (int c = 0; c < int(v.size()); c++) v[c] = typename F::Scalar(double(v[c]) + value);
+            };
+            if constexpr (is_host_field<F>::value) f.for_each(add);
+            else f.for_each([&](sycl::handler&) { return add; });
+        }
+
+        // dst += src node by node (dims/QS must match). Both on the device: one kernel, nothing
+        // comes down. A host field is added where it lies. Only a device field fed by a host one
+        // goes through the host
+        template <typename DField, typename SField>
+        static status add_elementwise(DField& dst, SField& src) {
+            using D = std::remove_cvref_t<DField>;
+            using S = std::remove_cvref_t<SField>;
+            if constexpr (D::Dimension != S::Dimension || D::QuantitySize != S::QuantitySize) {
+                return PSUM_ERR_ARG;
+            } else if (dst.size() != src.size()) {
+                return PSUM_ERR_ARG;
+            } else if constexpr (!is_host_field<D>::value && !is_host_field<S>::value) {
+                dst.for_each([&](sycl::handler& h) {
+                    auto s = src.get_access(h);
+                    return [=](size_t i, typename D::Value& v) { plus(v, s(i)); };
+                });
+                return PSUM_OK;
+            } else if constexpr (is_host_field<D>::value) {
+                const auto hs = host_view(src);
+                dst.for_each([&](size_t i, typename D::Value& v) { plus(v, hs[i]); });
+                return PSUM_OK;
+            } else {
+                const auto hs = host_view(src);
+                auto hd = dst.getContent().to_host();
+                for (size_t k = 0; k < hd.size(); k++) plus(hd[k], hs[k]);
+                dst.copy(hd);
+                return PSUM_OK;
+            }
+        }
+
+        // dst = src node by node, in dst's own scalar. Both on the device: one copy when the
+        // scalars are the same, one kernel otherwise. A host field is written where it lies. Only
+        // a device field fed by a host one goes through the host
+        template <typename DField, typename SField>
+        static status copy_elementwise(DField& dst, SField& src) {
+            using D = std::remove_cvref_t<DField>;
+            using S = std::remove_cvref_t<SField>;
+            if constexpr (D::Dimension != S::Dimension || D::QuantitySize != S::QuantitySize) {
+                return PSUM_ERR_ARG;
+            } else if (dst.size() != src.size()) {
+                return PSUM_ERR_ARG;
+            } else if constexpr (!is_host_field<D>::value && !is_host_field<S>::value) {
+                if constexpr (std::is_same_v<typename D::Value, typename S::Value>)
+                    dst.getQueue().memcpy(dst.data(), src.data(), dst.size() * sizeof(typename D::Value)).wait();
+                else
+                    dst.for_each([&](sycl::handler& h) {
+                        auto s = src.get_access(h);
+                        return [=](size_t i, typename D::Value& v) { convert(v, s(i)); };
+                    });
+                return PSUM_OK;
+            } else if constexpr (is_host_field<D>::value) {
+                const auto hs = host_view(src);
+                dst.for_each([&](size_t i, typename D::Value& v) { convert(v, hs[i]); });
+                return PSUM_OK;
+            } else {
+                const auto hs = host_view(src);
+                std::vector<typename D::Value> hd(dst.size());
+                for (size_t k = 0; k < hd.size(); k++) convert(hd[k], hs[k]);
+                dst.copy(hd);
+                return PSUM_OK;
+            }
+        }
+
+        status fill(failure& fail, const char* name, double value) {
+            return either(fail, [&](failure& f) { return fill_field(f, name, value); },
+                               [&](failure& f) { return host_field_fill(f, name, value); });
+        }
+        status zero(failure& fail, const char* name) {
+            return either(fail, [&](failure& f) { return zero_field(f, name); },
+                               [&](failure& f) { return host_zero_field(f, name); });
+        }
+        status get_node(failure& fail, const char* name, const int* node_indices, double* value) {
+            if (!node_indices || !value) return null_argument(fail, "node_indices or value");
+            return either(fail, [&](failure& f) { return field_get_node(f, name, node_indices, value); },
+                               [&](failure& f) { return host_field_get_node(f, name, node_indices, value); });
+        }
+        status shape(failure& fail, const char* name, int* dim, int* node_counts, int* quantity_size, int* scalar_kind) {
+            return either(fail, [&](failure& f) { return field_shape(f, name, dim, node_counts, quantity_size, scalar_kind); },
+                               [&](failure& f) { return host_field_shape(f, name, dim, node_counts, quantity_size, scalar_kind); });
+        }
+        status add(failure& fail, const char* name, double value) {
+            return either(fail, [&](failure& f) { return add_field(f, name, value); },
+                               [&](failure& f) { return host_add_field(f, name, value); });
+        }
+        status copy(failure& fail, const char* dst_name, const char* src_name) {
+            if (!dst_name || !src_name) return null_argument(fail, "dst_name or src_name");
+            return through(dst_name, src_name, fail, [](auto& dst, auto& src) { return copy_elementwise(dst, src); });
+        }
+        status add_from(failure& fail, const char* dst_name, const char* src_name) {
+            if (!dst_name || !src_name) return null_argument(fail, "dst_name or src_name");
+            return through(dst_name, src_name, fail, [](auto& dst, auto& src) { return add_elementwise(dst, src); });
+        }
+
+    };
 
 } // namespace psum_runtime
 

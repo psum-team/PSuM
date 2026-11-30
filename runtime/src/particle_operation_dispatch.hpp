@@ -10,6 +10,7 @@
 #include <psum/psum.hpp>
 #include "particle_operation.hpp"
 #include "status.hpp"
+#include "macros.h"
 #include <cmath>
 
 namespace psum_runtime {
@@ -21,13 +22,13 @@ namespace particle_operation_dispatch {
     using namespace psum::prelude;
 
     template <int Id>
-    using e_calc_at = std::conditional_t<(Id & 2) != 0, eCalcDirect, eCalcGradient>;
+    using e_calc_at = std::conditional_t<(Id & PSUM_STRATEGY_DIRECT) != 0, eCalcDirect, eCalcGradient>;
     template <int Id>
-    using e_map_at = std::conditional_t<(Id & 1) != 0, axisymmetricMap, cartesianMap>;
+    using e_map_at = std::conditional_t<(Id & PSUM_STRATEGY_AXISYMMETRIC) != 0, axisymmetricMap, cartesianMap>;
     template <int Id, int EOrder>
     using e_strategy_at = e_strategy<e_calc_at<Id>, e_map_at<Id>, EOrder>;
     template <int Id>
-    using b_map_at = std::conditional_t<(Id & 1) != 0, axisymmetricMap, cartesianMap>;
+    using b_map_at = std::conditional_t<(Id & PSUM_STRATEGY_AXISYMMETRIC) != 0, axisymmetricMap, cartesianMap>;
     template <int Id, int BOrder>
     using b_strategy_at = b_strategy<b_map_at<Id>, BOrder>;
 

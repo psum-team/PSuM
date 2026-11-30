@@ -13,8 +13,10 @@
 #include "field_solver/boundary_creator/Robin.hpp"
 #include "poisson_body.hpp"
 #include "status.hpp"
+#include "macros.h"
 #include "failure.hpp"
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <string>
 #include <vector>
@@ -48,6 +50,10 @@ namespace poisson {
         {{0, 1, 0}, {0, -1, 0}, {1, 0, 0}, {-1, 0, 0}},
         {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
     };
+
+    // the face of the axisymmetric slot that lies on the axis: it is a Neumann face, whatever the
+    // caller wrote for it
+    inline constexpr int axisymmetric_axis_face = 1;
 
     // one solver per dimension slot, initialized at most once.
     struct slots {
@@ -244,7 +250,7 @@ namespace poisson {
     inline bool robin_center_behind(int dim, bool cylindrical, const int* bc_kinds,
                                     const double* center, const double* lower, const double* upper) {
         for (int b = 0; b < 2 * dim; b++) {
-            if (((cylindrical && b == 1) ? 3 : bc_kinds[b]) != 2) continue;   // the axis takes no Robin
+            if (((cylindrical && b == axisymmetric_axis_face) ? PSUM_BC_NEUMANN : bc_kinds[b]) != PSUM_BC_ROBIN) continue;   // the axis takes no Robin
             const double* n = edge_normals[dim - 1][b];
             double d = 0.0;
             for (int a = 0; a < dim; a++) d += n[a] * ((n[a] > 0.0 ? upper[a] : lower[a]) - center[a]);
@@ -259,13 +265,15 @@ namespace poisson {
                 const char* backend_name, const char* options,
                 double epsilon = 8.854e-12, const body_cond& bodyc = {},
                 const std::function<int(failure&, const std::vector<std::string>&)>& claim = {}) {
-        const int dim = (solver_kind == 0) ? 1 : (solver_kind == 3) ? 3 : 2;
-        const bool cylindrical = (solver_kind == 2);
+        if (solver_kind < PSUM_POISSON_1D || solver_kind > PSUM_POISSON_3D)
+            return refuse(f, PSUM_ERR_ARG, "solver_kind is not one of the four PSUM_POISSON_* values");
+        const int dim = (solver_kind == PSUM_POISSON_1D) ? 1 : (solver_kind == PSUM_POISSON_3D) ? 3 : 2;
+        const bool cylindrical = (solver_kind == PSUM_POISSON_2D_AXISYMMETRIC);
         // the axis face of the axisymmetric slot is a Neumann face, whatever the caller wrote there
-        const auto kind_of = [&](int b) { return (cylindrical && b == 1) ? 3 : bc_kinds[b]; };
+        const auto kind_of = [&](int b) { return (cylindrical && b == axisymmetric_axis_face) ? PSUM_BC_NEUMANN : bc_kinds[b]; };
         if (!bc_kinds) return refuse(f, PSUM_ERR_ARG, "bc_kinds is null: 2*dim entries are needed, one PSUM_BC_* value a face");
         for (int b = 0; b < 2 * dim; b++)
-            if (bc_kinds[b] < 0 || bc_kinds[b] > 3)
+            if (bc_kinds[b] < 0 || bc_kinds[b] > PSUM_BC_NEUMANN)
                 return refuse(f, PSUM_ERR_ARG, "bc_kinds[" + std::to_string(b) + "] is " + std::to_string(bc_kinds[b])
                                        + ", not one of the four PSUM_BC_* values");
         bool has_robin = false;
@@ -279,7 +287,7 @@ namespace poisson {
         std::string backend = backend_name ? backend_name : "";
         // all Neumann, or all periodic, leaves the potential free, unless a conductor body gives it its value
         bool given_by_a_face = false;
-        for (int b = 0; b < 2 * dim; b++) given_by_a_face |= (kind_of(b) == 1 || kind_of(b) == 2);
+        for (int b = 0; b < 2 * dim; b++) given_by_a_face |= (kind_of(b) == PSUM_BC_DIRICHLET || kind_of(b) == PSUM_BC_ROBIN);
         if (!given_by_a_face && bodyc.conductor_bodies.empty())
             return refuse(f, PSUM_ERR_ARG, "nothing gives the potential a value: every face is Neumann or periodic (the axis face of an axisymmetric slot always is), and there is no conductor body");
         for (const auto& c : bodyc.conductor_bodies)
@@ -322,11 +330,16 @@ namespace poisson {
         }
         // the doubles init keeps by name are taken through `claim` before anything is made:
         // a name under a scalar of another kind is refused by the family, with its name
+        // a conductor given no value (NaN) is held at what the double of its name says already: there has to be
+        // one, in memory or in the file the manager is bound to
+        for (const auto& c : bodyc.conductor_bodies)
+            if (std::isnan(c.value) && !(mng.template contains<double>(c.name) || mng.template available_in_file<double>(c.name)))
+                return refuse(f, PSUM_ERR_ARG, "the conductor '" + c.name + "' is given no value, and the engine holds no double of that name");
         if (claim) {
             std::vector<std::string> names;
             for (int b = 0; b < 2 * dim; b++) {
                 const int kind = kind_of(b);   // a periodic face takes no value
-                if (kind >= 1 && kind <= 3) names.push_back(value_key(dim, b));
+                if (kind != PSUM_BC_PERIODIC) names.push_back(value_key(dim, b));
             }
             for (const auto& c : bodyc.conductor_bodies) names.push_back(c.name);
             const int taken = claim(f, names);
@@ -335,7 +348,6 @@ namespace poisson {
         s.native_forced[dim] = false;
         
         auto ready = [&]() {
-            s.conductors.clear();
             for (const auto& c : bodyc.conductor_bodies) s.conductors.push_back(c.name);
             s.native_forced[dim] = backend.empty() || backend == "native";   // a name left out is the native one as well
             return PSUM_OK;
@@ -353,16 +365,16 @@ namespace poisson {
             for (int b = 0; b < 2; b++) {
                 auto dir = psum::field::boundary_direction_1d(b);
                 std::string key = value_key(1, b);
-                if (bc_kinds[b] == 1) {
+                if (bc_kinds[b] == PSUM_BC_DIRICHLET) {
                     auto bc = fsb::Dirichlet_point(g, dir);
                     bc = value_ref<1>(value_ptr(mng, key));
                     fixed.push_back(bc);
-                } else if (bc_kinds[b] == 2) {
+                } else if (bc_kinds[b] == PSUM_BC_ROBIN) {
                     auto bc = robin_1(g, dir, robin_center[0],
                                         edge_normals[0][b][0]);
                     bc = value_ref<1>(value_ptr(mng, key));
                     mixed.push_back(bc);
-                } else if (bc_kinds[b] == 3) {
+                } else if (bc_kinds[b] == PSUM_BC_NEUMANN) {
                     auto bc = fsb::Neumann_point(g, dir);
                     bc = value_ref<1>(value_ptr(mng, key));
                     mixed.push_back(bc);
@@ -384,16 +396,16 @@ namespace poisson {
             std::vector<fs::mixed_boundary_2d> mixed;
             std::vector<fs::fixed_boundary_2d> fixed;
             for (int b = 0; b < 4; b++) {
-                if (bc_kinds[b] == 0) continue;
+                if (bc_kinds[b] == PSUM_BC_PERIODIC) continue;
                 auto dir = psum::field::boundary_direction_2d(b);
                 std::string key = value_key(2, b);
                 const double* n = edge_normals[1][b];
                 const int kind = kind_of(b);
-                if (kind == 1) {
+                if (kind == PSUM_BC_DIRICHLET) {
                     auto bc = fsb::Dirichlet_line(g, dir);
                     bc = value_ref<2>(value_ptr(mng, key));
                     fixed.push_back(bc);
-                } else if (kind == 2) {
+                } else if (kind == PSUM_BC_ROBIN) {
                     auto bc = robin_2(g, dir, robin_center, n);
                     bc = value_ref<2>(value_ptr(mng, key));
                     mixed.push_back(bc);
@@ -408,7 +420,7 @@ namespace poisson {
             for (const auto& c : bodyc.conductor_bodies) {
                 // the value goes to the managed double of the conductor's name
                 double* v = value_ptr(mng, c.name);
-                *v = c.value;
+                if (!std::isnan(c.value)) *v = c.value;   // NaN: the double is kept as it is
                 fixed.push_back(body_boundary(g, body_view(&bodyc.bodies[c.body], bodyc, cylindrical), v));
             }
             if (!given_by_a_face && !conductor_holds_a_node(g, bodyc, cylindrical))
@@ -443,15 +455,15 @@ namespace poisson {
             std::vector<fs::mixed_boundary_3d> mixed;
             std::vector<fs::fixed_boundary_3d> fixed;
             for (int b = 0; b < 6; b++) {
-                if (bc_kinds[b] == 0) continue;
+                if (bc_kinds[b] == PSUM_BC_PERIODIC) continue;
                 auto dir = psum::field::boundary_direction_3d(b);
                 std::string key = value_key(3, b);
                 const double* n = edge_normals[2][b];
-                if (bc_kinds[b] == 1) {
+                if (bc_kinds[b] == PSUM_BC_DIRICHLET) {
                     auto bc = fsb::Dirichlet_plane(g, dir);
                     bc = value_ref<3>(value_ptr(mng, key));
                     fixed.push_back(bc);
-                } else if (bc_kinds[b] == 2) {
+                } else if (bc_kinds[b] == PSUM_BC_ROBIN) {
                     auto bc = robin_3(g, dir, robin_center, n);
                     bc = value_ref<3>(value_ptr(mng, key));
                     mixed.push_back(bc);
@@ -466,7 +478,7 @@ namespace poisson {
             for (const auto& c : bodyc.conductor_bodies) {
                 // the value goes to the managed double of the conductor's name
                 double* v = value_ptr(mng, c.name);
-                *v = c.value;
+                if (!std::isnan(c.value)) *v = c.value;   // NaN: the double is kept as it is
                 fixed.push_back(body_boundary(g, body_view(&bodyc.bodies[c.body], bodyc, false), v));
             }
             if (!given_by_a_face && !conductor_holds_a_node(g, bodyc, false))
@@ -511,16 +523,16 @@ namespace poisson {
 
     template <typename Mng>
     int bc_value(failure& f, Mng& mng, slots& s, int solver_kind, int boundary_index, double value) {
-        if (solver_kind < 0 || solver_kind > 3)
+        if (solver_kind < 0 || solver_kind > PSUM_POISSON_3D)
             return refuse(f, PSUM_ERR_ARG, "solver_kind is not one of the four PSUM_POISSON_* values");
-        const int dim = (solver_kind == 0) ? 1 : (solver_kind == 3) ? 3 : 2;
+        const int dim = (solver_kind == PSUM_POISSON_1D) ? 1 : (solver_kind == PSUM_POISSON_3D) ? 3 : 2;
         if (boundary_index < 0 || boundary_index >= 2 * dim)
             return refuse(f, PSUM_ERR_ARG, "boundary_index is out of range: 0 to 2*dim - 1, in the order the faces are named");
         std::string key = value_key(dim, boundary_index);
         if (!mng.template contains<double>(key))
             return refuse(f, PSUM_ERR_NOT_FOUND, "that face takes no value: it is periodic, or the slot is not initialized");
         mng.template obj<double>(key) = value;
-        return 0;
+        return PSUM_OK;
     }
 
     // device flavor: device field data pointers straight into the solver
@@ -541,7 +553,7 @@ namespace poisson {
                 else if constexpr (Dim == 2) { if (!s.s2) return refuse(f, PSUM_ERR_ARG, "that slot is not initialized"); s.s2->solve(hp.data(), hr.data()); }
                 else { if (!s.s3) return refuse(f, PSUM_ERR_ARG, "that slot is not initialized"); s.s3->solve(hp.data(), hr.data()); }
                 phi.copy(hp);
-                return 0;
+                return PSUM_OK;
             }
             if constexpr (Dim == 1) {
                 if (!s.s1) return refuse(f, PSUM_ERR_ARG, "that slot is not initialized");
@@ -553,11 +565,11 @@ namespace poisson {
                 if (!s.s3) return refuse(f, PSUM_ERR_ARG, "that slot is not initialized");
                 s.s3->solve(phi.data(), rho.data());
             }
-            return 0;
+            return PSUM_OK;
         };
-        if (solver_kind == 0) return solve_dim.template operator()<1>();
-        if (solver_kind == 1 || solver_kind == 2) return solve_dim.template operator()<2>();
-        if (solver_kind == 3) return solve_dim.template operator()<3>();
+        if (solver_kind == PSUM_POISSON_1D) return solve_dim.template operator()<1>();
+        if (solver_kind == PSUM_POISSON_2D_CARTESIAN || solver_kind == PSUM_POISSON_2D_AXISYMMETRIC) return solve_dim.template operator()<2>();
+        if (solver_kind == PSUM_POISSON_3D) return solve_dim.template operator()<3>();
         return refuse(f, PSUM_ERR_ARG, "solver_kind is not one of the four PSUM_POISSON_* values");
     }
 
@@ -581,11 +593,11 @@ namespace poisson {
                 if (!s.s3) return refuse(f, PSUM_ERR_ARG, "that slot is not initialized");
                 s.s3->solve(phi.data(), rho.data());
             }
-            return 0;
+            return PSUM_OK;
         };
-        if (solver_kind == 0) return solve_dim.template operator()<1>();
-        if (solver_kind == 1 || solver_kind == 2) return solve_dim.template operator()<2>();
-        if (solver_kind == 3) return solve_dim.template operator()<3>();
+        if (solver_kind == PSUM_POISSON_1D) return solve_dim.template operator()<1>();
+        if (solver_kind == PSUM_POISSON_2D_CARTESIAN || solver_kind == PSUM_POISSON_2D_AXISYMMETRIC) return solve_dim.template operator()<2>();
+        if (solver_kind == PSUM_POISSON_3D) return solve_dim.template operator()<3>();
         return refuse(f, PSUM_ERR_ARG, "solver_kind is not one of the four PSUM_POISSON_* values");
     }
 

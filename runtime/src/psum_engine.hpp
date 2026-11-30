@@ -6,7 +6,10 @@
 // psum_engine is designed as the implementation layer of low-level API in psum runtime.
 
 #include <psum/psum.hpp>
+#include <algorithm>
 #include <array>
+#include <filesystem>
+#include <memory>
 #include <cstdio>
 #include <string>
 #include <type_traits>
@@ -37,7 +40,12 @@ namespace psum_runtime {
 
         psum_engine()
             : mng_("", q_), grid_manager_(mng_), field_manager_(mng_, q_, grid_manager_),
-              field_operation_(field_manager_), species_manager_(mng_), scalar_manager_(mng_), particle_vector_manager_(mng_) {}
+              field_operation_(field_manager_), species_manager_(mng_), scalar_manager_(mng_), particle_vector_manager_(mng_, q_) {}
+        // an engine bound to a file psum_engine_save wrote: object_manager loads an object from it
+        // when the object is first asked for. A poisson slot is not an object: it is initialized again
+        psum_engine(const char* from)
+            : mng_(from, q_), grid_manager_(mng_), field_manager_(mng_, q_, grid_manager_),
+              field_operation_(field_manager_), species_manager_(mng_), scalar_manager_(mng_), particle_vector_manager_(mng_, q_) {}
 
         void begin() {
             if (fail_.code != PSUM_OK)
@@ -48,7 +56,7 @@ namespace psum_runtime {
             if (code != PSUM_OK) last_code_ = psum_status(code);
             return code;
         }
-        int null_argument(const char* which) {
+        int null_argument(const std::string& which) {
             return fail_.report(PSUM_ERR_ARG, std::string("a pointer argument that must not be null is: ") + which);
         }
         template <typename Call, typename = std::enable_if_t<std::is_invocable_v<Call&>>>
@@ -113,42 +121,26 @@ namespace psum_runtime {
                 }
             return grid_manager_.create(fail_, &d);
         }
-        int create_field(psum_obj_field_desc& d, const char* grid_name) {
-            return field_manager_.create(fail_, &d, grid_name);
-        }
-        // create from name + necessary parameters, RETURN an authentic desc
-        int create_field_from_params(const char* name, const char* grid_name,
-                                     int quantity_size, int scalar_kind, int on_device,
-                                     psum_obj_field_desc* out) {
-            if (!name || !grid_name || !out) return null_argument("name or grid_name or out");
-            psum_obj_field_desc d = {};
-            d.name = name;
-            d.on_device = on_device;
-            d.quantity_size = quantity_size;
-            d.scalar_kind = scalar_kind;
-            int r = create_field(d, grid_name);
-            if (r == PSUM_OK || r == PSUM_ERR_EXISTS) *out = d;
-            return r;
+        int create_field(psum_obj_field_desc* d, const psum_obj_grid_desc* grid) {
+            return field_manager_.create(fail_, d, grid);
         }
         int field_desc_get(const char* name, psum_obj_field_desc* out) {
             if (!name || !out) return null_argument("name or out");
             return field_manager_.desc_get(name, out) ? PSUM_OK : field_manager_.report(fail_, PSUM_ERR_NOT_FOUND, name);
         }
-        int fill_field(const char* n, double v) { return field_operation_.fill_field(fail_, n, v); }
-        int field_get_node(const char* n, const int* i, double* v) { return field_operation_.field_get_node(fail_, n, i, v); }
-        int field_shape(const char* n, psum_field_shape* s) {
-            return field_operation_.field_shape(fail_, n, &s->dim, s->node_counts, &s->quantity_size, &s->scalar_kind);
+        int fill_field(const psum_obj_field_desc* d, double v) { return judged(d, [&] { return field_operation_.fill(fail_, d->name, v); }); }
+        int field_get_node(const psum_obj_field_desc* d, const int* i, double* v) { return judged(d, [&] { return field_operation_.get_node(fail_, d->name, i, v); }); }
+        int field_shape(const psum_obj_field_desc* d, psum_field_shape* s) {
+            if (!s) return null_argument("shape");
+            return judged(d, [&] { return field_operation_.shape(fail_, d->name, &s->dim, s->node_counts, &s->quantity_size, &s->scalar_kind); });
         }
-        int host_field_fill(const char* n, double v) { return field_operation_.host_field_fill(fail_, n, v); }
-        int host_field_get_node(const char* n, const int* i, double* v) { return field_operation_.host_field_get_node(fail_, n, i, v); }
-        int host_field_shape(const char* n, psum_field_shape* s) {
-            return field_operation_.host_field_shape(fail_, n, &s->dim, s->node_counts, &s->quantity_size, &s->scalar_kind);
+        int field_copy(const psum_obj_field_desc* dst, const psum_obj_field_desc* src) {
+            int r = judge(dst);
+            if (!r) r = judge(src);
+            return r ? r : field_operation_.copy(fail_, dst->name, src->name);
         }
-        int field_copy(const char* d, const char* s) { return field_operation_.field_copy(fail_, d, s); }
-        int zero_field(const char* n) { return field_operation_.zero_field(fail_, n); }
-        int host_zero_field(const char* n) { return field_operation_.host_zero_field(fail_, n); }
-        int deposit_to_density(const char* n, int axi, double scale) { return field_operation_.deposit_to_density(fail_, n, axi, scale); }
-        int host_field_copy(const char* d, const char* s) { return field_operation_.host_field_copy(fail_, d, s); }
+        int zero_field(const psum_obj_field_desc* d) { return judged(d, [&] { return field_operation_.zero(fail_, d->name); }); }
+        int deposit_to_density(const psum_obj_field_desc* d, int axi, double scale) { return judged(d, [&] { return field_operation_.deposit_to_density(fail_, d->name, axi, scale); }); }
 
         // ---------- poisson solve ----------
         int poisson_init(const psum_opt_poisson_desc& p) {
@@ -192,6 +184,8 @@ namespace psum_runtime {
                                                     p.dielectric_bodies[i].epsilon});
             }
             const auto claim = [&](failure& f, const std::vector<std::string>& names) { return claim_doubles(names, f); };
+            psum_obj_grid_desc in_memory{};
+            grid_manager_.desc_get(p.grid, &in_memory);
             return poisson::init(fail_, mng_, poisson_slots_, p.solver_kind, p.bc_kinds, p.robin_center,
                                 p.grid, p.backend, p.options, p.epsilon, bodyc, claim);
         }
@@ -200,19 +194,25 @@ namespace psum_runtime {
         }
         // the value of a conductor body is the managed double of its name,
         // bound when the solver was initialized
-        int poisson_set_body_value(const char* name, double value) {
-            if (!name) return null_argument("name");
-            if (!poisson::is_conductor_name(poisson_slots_, name))
-                return fail_.report(PSUM_ERR_NOT_FOUND, std::string("'") + name + "' is not the name of a conductor body of this engine");
-            return scalar_manager_.set(fail_, name, value);
+        int poisson_set_body_value(const psum_obj_scalar_desc* conductor, double value) {
+            const int r = judge(conductor);
+            if (r) return r;
+            if (!poisson::is_conductor_name(poisson_slots_, conductor->name))
+                return fail_.report(PSUM_ERR_NOT_FOUND, std::string("'") + conductor->name + "' is not the name of a conductor body of this engine");
+            return scalar_manager_.set(fail_, conductor->name, value);
         }
-        int poisson_solve_d(int solver_kind, const char* rho_name, const char* phi_name) {
-            if (!rho_name || !phi_name) return null_argument("rho_name or phi_name");
-            return poisson::solve_d(fail_, mng_, poisson_slots_, solver_kind, rho_name, phi_name);
-        }
-        int poisson_solve_h(int solver_kind, const char* rho_name, const char* phi_name) {
-            if (!rho_name || !phi_name) return null_argument("rho_name or phi_name");
-            return poisson::solve_h(fail_, mng_, poisson_slots_, solver_kind, rho_name, phi_name);
+        // rho -> phi: two double scalar fields of one dimension, on one side
+        int poisson_solve(int solver_kind, const psum_obj_field_desc* rho, const psum_obj_field_desc* phi) {
+            int r = judge(rho);
+            if (!r) r = judge(phi);
+            if (r) return r;
+            if (!is_double_scalar(rho) || !is_double_scalar(phi))
+                return fail_.report(PSUM_ERR_ARG, "rho and phi have to be double scalar fields");
+            if (rho->dim != phi->dim || (rho->on_device != 0) != (phi->on_device != 0))
+                return fail_.report(PSUM_ERR_ARG, "rho and phi have to be of one dimension and on one side");
+            const bool on_device = rho->on_device != 0;
+            return on_device ? poisson::solve_d(fail_, mng_, poisson_slots_, solver_kind, rho->name, phi->name)
+                             : poisson::solve_h(fail_, mng_, poisson_slots_, solver_kind, rho->name, phi->name);
         }
 
         // ---------- particles ----------
@@ -225,34 +225,32 @@ namespace psum_runtime {
             return scalar_manager_.create(fail_, &d);
         }
         // the value of the int / the double under `name`
-        int scalar_get_int(const char* name, int* out) {
-            if (!name || !out) return null_argument("name or out");
-            return scalar_manager_.get(fail_, name, *out);
+        int scalar_get_int(const psum_obj_scalar_desc* d, int* out) {
+            if (!out) return null_argument("out");
+            return judged(d, [&] { return scalar_manager_.get(fail_, d->name, *out); });
         }
-        int scalar_get_double(const char* name, double* out) {
-            if (!name || !out) return null_argument("name or out");
-            return scalar_manager_.get(fail_, name, *out);
+        int scalar_get_double(const psum_obj_scalar_desc* d, double* out) {
+            if (!out) return null_argument("out");
+            return judged(d, [&] { return scalar_manager_.get(fail_, d->name, *out); });
         }
-        int scalar_set_int(const char* name, int value) {
-            if (!name) return null_argument("name");
-            return scalar_manager_.set(fail_, name, value);
+        int scalar_set_int(const psum_obj_scalar_desc* d, int value) {
+            return judged(d, [&] { return scalar_manager_.set(fail_, d->name, value); });
         }
-        int scalar_set_double(const char* name, double value) {
-            if (!name) return null_argument("name");
-            return scalar_manager_.set(fail_, name, value);
+        int scalar_set_double(const psum_obj_scalar_desc* d, double value) {
+            return judged(d, [&] { return scalar_manager_.set(fail_, d->name, value); });
         }
         int scalar_desc_get(const char* name, psum_obj_scalar_desc* out) {
             if (!name || !out) return null_argument("name or out");
             return scalar_manager_.desc_get(name, out) ? PSUM_OK : scalar_manager_.report(fail_, PSUM_ERR_NOT_FOUND, name);
         }
         // the value of a scalar of any kind, in the member of psum_scalar_value that goes with it
-        int scalar_get(const char* name, psum_scalar_value* out) {
-            if (!name || !out) return null_argument("name or out");
-            return scalar_manager_.get_any(fail_, name, *out);
+        int scalar_get(const psum_obj_scalar_desc* d, psum_scalar_value* out) {
+            if (!out) return null_argument("out");
+            return judged(d, [&] { return scalar_manager_.get_any(fail_, d->name, *out); });
         }
-        int scalar_set(const char* name, const psum_scalar_value* value) {
-            if (!name || !value) return null_argument("name or value");
-            return scalar_manager_.set_any(fail_, name, *value);
+        int scalar_set(const psum_obj_scalar_desc* d, const psum_scalar_value* value) {
+            if (!value) return null_argument("value");
+            return judged(d, [&] { return scalar_manager_.set_any(fail_, d->name, *value); });
         }
         int species_desc_get(const char* name, psum_obj_species_desc* out) {
             if (!name || !out) return null_argument("name or out");
@@ -261,23 +259,33 @@ namespace psum_runtime {
         // particles made of pos/vel alone. Where this build's particles carry
         // more, these refuse: what they would make is not a particle of this
         // build (pos_vel_only says so)
-        int append_particle(const char* name, const double* pos, const double* vel) {
-            if (!name || !pos || !vel) return null_argument("name or pos or vel");
-            const int refused = pos_vel_only(name);
-            if (refused) return refused;
-            return species_manager_.append(fail_, name, pos, vel);
+        int append_particle(const psum_obj_species_desc* d, const double* pos, const double* vel) {
+            if (!pos || !vel) return null_argument("pos or vel");
+            return judged(d, [&]() -> int {
+                const int refused = pos_vel_only(d->name);
+                if (refused) return refused;
+                return species_manager_.append(fail_, d->name, pos, vel);
+            });
         }
-        int append_particles(const char* name, size_t count, const double* pos, const double* vel) {
-            if (!name || (!pos && count) || (!vel && count)) return null_argument("name or pos or vel");
-            const int refused = pos_vel_only(name);
-            if (refused) return refused;
-            return species_manager_.append_n(fail_, name, count, pos, vel);
+        int append_particles(const psum_obj_species_desc* d, size_t count, const double* pos, const double* vel) {
+            if ((!pos && count) || (!vel && count)) return null_argument("pos or vel");
+            return judged(d, [&]() -> int {
+                const int refused = pos_vel_only(d->name);
+                if (refused) return refused;
+                return species_manager_.append_n(fail_, d->name, count, pos, vel);
+            });
         }
-        int particles_count(const char* name, size_t* count) { return species_manager_.count(fail_, name, count); }
-        int particles_size(const char* name, size_t* count, int* dim) { return species_manager_.size(fail_, name, count, dim); }
-        int particles_compress(const char* name) { return species_manager_.compress(fail_, name); }
-        int particles_get_all(const char* name, double* pos, double* vel) { return species_manager_.get_all_pv(fail_, name, pos, vel); }
-        int particles_get(const char* name, size_t index, double* pos, double* vel) { return species_manager_.get(fail_, name, index, pos, vel); }
+        int particles_count(const psum_obj_species_desc* d, size_t* count) {
+            if (!count) return null_argument("count");
+            return judged(d, [&] { return species_manager_.count(fail_, d->name, count); });
+        }
+        int particles_size(const psum_obj_species_desc* d, size_t* count, int* dim) {
+            if (!(count && dim)) return null_argument("count or dim");
+            return judged(d, [&] { return species_manager_.size(fail_, d->name, count, dim); });
+        }
+        int particles_compress(const psum_obj_species_desc* d) { return judged(d, [&] { return species_manager_.compress(fail_, d->name); }); }
+        int particles_get_all(const psum_obj_species_desc* d, double* pos, double* vel) { return judged(d, [&] { return species_manager_.get_all_pv(fail_, d->name, pos, vel); }); }
+        int particles_get(const psum_obj_species_desc* d, size_t index, double* pos, double* vel) { return judged(d, [&] { return species_manager_.get(fail_, d->name, index, pos, vel); }); }
 
         // ---------- particle vectors ----------
         int create_particle_vector(psum_obj_particle_vector_desc& d) {
@@ -285,11 +293,21 @@ namespace psum_runtime {
             return particle_vector_manager_.create(fail_, &d);
         }
         int particle_vector_desc_get(const char* name, psum_obj_particle_vector_desc* out) {
+            if (!name || !out) return null_argument("name or out");
             return particle_vector_manager_.desc_get(name, out) ? PSUM_OK : particle_vector_manager_.report(fail_, PSUM_ERR_NOT_FOUND, name);
         }
-        int particle_vector_count(const char* name, size_t* count) { return particle_vector_manager_.count(fail_, name, count); }
-        int particle_vector_load_mas(const char* name, const char* file) { return particle_vector_manager_.load_mas(fail_, name, file); }
-        int particle_vector_save_mas(const char* name, const char* file) { return particle_vector_manager_.save_mas(fail_, name, file); }
+        int particle_vector_count(const psum_obj_particle_vector_desc* d, size_t* count) {
+            if (!count) return null_argument("count");
+            return judged(d, [&] { return particle_vector_manager_.count(fail_, d->name, count); });
+        }
+        int particle_vector_load_mas(const psum_obj_particle_vector_desc* d, const char* file) {
+            if (!file) return null_argument("file");
+            return judged(d, [&] { return particle_vector_manager_.load_mas(fail_, d->name, file); });
+        }
+        int particle_vector_save_mas(const psum_obj_particle_vector_desc* d, const char* file) {
+            if (!file) return null_argument("file");
+            return judged(d, [&] { return particle_vector_manager_.save_mas(fail_, d->name, file); });
+        }
         // the mas templates of this build's particles, in the two forms a file takes
         int particle_mas_template(int dim, const char* file) {
             if (dim < 1 || dim > 3) return fail_.report(PSUM_ERR_ARG, "dim is not 1, 2 or 3");
@@ -302,28 +320,37 @@ namespace psum_runtime {
 
         // the one way particles enter a species: the vector its descriptor
         // names is inserted (species_manager::insert_into)
-        int species_insert(const char* species, const psum_obj_particle_vector_desc* particles) {
-            if (!species || !particles || !particles->name) return null_argument("species or particles or particles->name");
-            return dispatch_particle_vector(*particles, [&](auto vector_dim, auto& v) {
-                return species_manager_.dispatch_species(species, fail_, [&](auto species_dim, auto& grp) -> int {
-                    if constexpr (decltype(species_dim)::value != decltype(vector_dim)::value) {
-                        return particle_vector_manager_.report(fail_, PSUM_ERR_CONFLICT_TYPE, particles->name);
-                    } else {
-                        return species_manager_.insert_into(grp, v, nullptr);
-                    }
+        int species_insert(const psum_obj_species_desc* species, const psum_obj_particle_vector_desc* particles) {
+            int r = judge(species);
+            if (!r) r = judge(particles);
+            if (r) return r;
+            if (species->dim != particles->dim)
+                return fail_.report(PSUM_ERR_CONFLICT_TYPE, std::string("the species '") + species->name
+                    + "' and the particle vector '" + particles->name + "' are not of one dimension");
+            return particle_vector_manager_.dispatch(particles->name, fail_, [&](auto vdim, auto& v) -> int {
+                return species_manager_.dispatch_species(species->name, fail_, [&](auto sdim, auto& grp) -> int {
+                    // the dimensions agree (judged above); the guard keeps insert_into from being made for the others
+                    if constexpr (decltype(sdim)::value != decltype(vdim)::value) return PSUM_ERR_CONFLICT_TYPE;
+                    else return species_manager_.insert_into(grp, v, nullptr);
                 });
             });
         }
+
         // ---------- particle operations ----------
 
         // adds weight_charge of every particle onto the scalar field named
-        // field_name (grid dim as the electric field, mapping/order per e_id)
+        // (grid dim as the electric field, mapping/order per e_id)
         int deposit_step(const psum_opt_deposit_desc& d) {
-            if (!d.species || !d.field) return null_argument("species or field");
-            return dispatch_species_field(d.species, d.field, [&](auto dc, auto& grp, auto& f) -> int {
+            psum_obj_species_desc species{};
+            psum_obj_field_desc field{};
+            int r = lookup(d.species, "species", &species);
+            if (!r) r = lookup(d.field, "field", &field);
+            if (!r) r = judge_read(&field);
+            if (r) return r;
+            return through_species_field(d.species, d.field, [&](auto dc, auto& grp, auto& f, failure& why) -> int {
                 constexpr int D = decltype(dc)::value;
                 particle_operation_dispatch::constants<typename Universe::template particle<D>> k;
-                const int need = push_constants(k, grp, d.species, 0.0, true, d.weight);
+                const int need = push_constants(k, grp, d.species, 0.0, true, d.weight, why);
                 if (need) return need;
                 return particle_operation_dispatch::deposit_one<Universe, D>(mng_, d.species, grp, f, k, d.e_id);
             });
@@ -331,81 +358,94 @@ namespace psum_runtime {
 
         // free flight: the drift operator for every particle (no strategy)
         int drift_step(const psum_opt_drift_desc& d) {
-            if (!d.species) return null_argument("species");
-            return species_manager_.dispatch_species(d.species, fail_, [&](auto dc, auto& grp) -> int {
-                constexpr int D = decltype(dc)::value;
-                particle_operation_dispatch::constants<typename Universe::template particle<D>> k;
-                const int need = push_constants(k, grp, d.species, 0.0, d.deposit_field != nullptr, d.deposit_weight);
-                if (need) return need;
-                return particle_operation_dispatch::drift_one<Universe, D>(mng_, d.species, grp, k, d.e_id, d.dt,
-                                                                  d.deposit_field);
+            psum_obj_species_desc species{};
+            psum_obj_field_desc deposit{};
+            int r = lookup(d.species, "species", &species);
+            if (!r) r = judge_deposit(d.deposit_field, &deposit);
+            if (r) return r;
+            return through_species(d.species, d.deposit_field, [&](failure& why) {
+                return species_manager_.dispatch_species(d.species, why, [&](auto dc, auto& grp) -> int {
+                    constexpr int D = decltype(dc)::value;
+                    particle_operation_dispatch::constants<typename Universe::template particle<D>> k;
+                    const int need = push_constants(k, grp, d.species, 0.0, d.deposit_field != nullptr, d.deposit_weight, why);
+                    if (need) return need;
+                    return particle_operation_dispatch::drift_one<Universe, D>(mng_, d.species, grp, k, d.e_id, d.dt,
+                                                                        d.deposit_field);
+                });
             });
         }
 
         int leapfrog_step(const psum_opt_leapfrog_desc& d) {
-            if (!d.species || !d.e_field) return null_argument("species or e_field");
-            return dispatch_species_field(d.species, d.e_field, [&](auto dc, auto& grp, auto& f) -> int {
+            psum_obj_species_desc species{};
+            psum_obj_field_desc e_field{}, deposit{};
+            int r = lookup(d.species, "species", &species);
+            if (!r) r = lookup(d.e_field, "e_field", &e_field);
+            if (!r) r = judge_read(&e_field);
+            if (!r) r = judge_deposit(d.deposit_field, &deposit);
+            if (r) return r;
+            return through_species_field(d.species, d.e_field, [&](auto dc, auto& grp, auto& f, failure& why) -> int {
                 constexpr int Dim = decltype(dc)::value;
                 particle_operation_dispatch::constants<typename Universe::template particle<Dim>> k;
-                const int need = push_constants(k, grp, d.species, d.q_m,
-                                                     d.deposit_field != nullptr, d.deposit_weight);
+                const int need = push_constants(k, grp, d.species, d.q_m, d.deposit_field != nullptr, d.deposit_weight, why);
                 if (need) return need;
-                return particle_operation_dispatch::leapfrog_one<Universe, Dim>(mng_, d.species, grp, f, k,
-                                                                                       d.e_id, d.dt, d.deposit_field);
+                return particle_operation_dispatch::leapfrog_one<Universe, Dim>(mng_, d.species, grp, f, k, d.e_id, d.dt, d.deposit_field);
             });
         }
 
         int boris_step(const psum_opt_boris_desc& d) {
-            if (!d.species || !d.e_field || !d.b_field) return null_argument("species or e_field or b_field");
-            // the E and B fields are looked up one after the other over the
-            // window; the species dim fixes the particle type
-            return dispatch_species_field(d.species, d.e_field, [&](auto dc, auto& grp, auto& ef) -> int {
+            psum_obj_species_desc species{};
+            psum_obj_field_desc e_field{}, b_field{}, deposit{};
+            int r = lookup(d.species, "species", &species);
+            if (!r) r = lookup(d.e_field, "e_field", &e_field);
+            if (!r) r = lookup(d.b_field, "b_field", &b_field);
+            if (!r) r = judge_read(&e_field);
+            if (!r) r = judge_read(&b_field);
+            if (!r) r = judge_deposit(d.deposit_field, &deposit);
+            if (r) return r;
+            // the E and B fields are looked up one after the other; the species dim fixes the particle type
+            return through_species_field(d.species, d.e_field, [&](auto dc, auto& grp, auto& ef, failure& why) -> int {
                 constexpr int Dim = decltype(dc)::value;
                 particle_operation_dispatch::constants<typename Universe::template particle<Dim>> k;
-                const int need = push_constants(k, grp, d.species, d.q_m,
-                                                     d.deposit_field != nullptr, d.deposit_weight);
+                const int need = push_constants(k, grp, d.species, d.q_m, d.deposit_field != nullptr, d.deposit_weight, why);
                 if (need) return need;
-                // a code of the field family when B is missing, the push's own otherwise
-                return field_manager_.dispatch_field(d.b_field, fail_, [&](auto& bf) {
+                // B was looked up above: its dispatch speaks into why with the rest
+                return field_manager_.dispatch_field(d.b_field, why, [&](auto& bf) {
                     return particle_operation_dispatch::boris_one<Universe, Dim>(mng_, d.species, grp, ef, bf, k,
-                                                                                        d.e_id, d.b_id, d.dt,
-                                                                                        d.deposit_field);
+                                                                               d.e_id, d.b_id, d.dt, d.deposit_field);
                 });
             });
         }
 
         // save a single object (one species / one field) into a named .mas
         // archive (replace mode)
-        int species_save(const char* name, const char* path) {
-            if (!name || !path) return null_argument("name or path");
-            return species_manager_.dispatch_species(name, fail_, [&](auto dc, auto& grp) {
+        int species_save(const psum_obj_species_desc* d, const char* path) {
+            int r = judge(d);
+            if (!r && !path) r = null_argument("path");
+            if (r) return r;
+            return species_manager_.dispatch_species(d->name, fail_, [&](auto, auto& grp) -> int {
                 return write_mas(fail_, path, [&] {
                     serialization::mas_file fp(path, serialization::mas_file::replaceMode);
-                    save(fp, std::string(name), grp);
+                    save(fp, std::string(d->name), grp);
                 });
             });
         }
-        int field_save(const char* name, const char* path) {
-            if (!name || !path) return null_argument("name or path");
-            return field_manager_.dispatch_field(name, fail_, [&](auto& f) {
-                return write_mas(fail_, path, [&] {
+        int field_save(const psum_obj_field_desc* d, const char* path) {
+            int r = judge(d);
+            if (!r && !path) r = null_argument("path");
+            if (r) return r;
+            int code = PSUM_OK;
+            const bool found = field_manager_.find_any_field(d->name, [&](auto& f, auto) {
+                code = write_mas(fail_, path, [&] {
                     serialization::mas_file fp(path, serialization::mas_file::replaceMode);
-                    save(fp, std::string(name), f);
+                    save(fp, std::string(d->name), f);
                 });
             });
+            return found ? code : PSUM_ERR_NOT_FOUND;
         }
-        int host_field_save(const char* name, const char* path) {
-            if (!name || !path) return null_argument("name or path");
-            return field_manager_.dispatch_host_field(name, fail_, [&](auto& f) {
-                return write_mas(fail_, path, [&] {
-                    serialization::mas_file fp(path, serialization::mas_file::replaceMode);
-                    save(fp, std::string(name), f);
-                });
-            });
-        }
-        int leave_buffer_get(const char* name, psum_readback* out) {
+
+        int leave_buffer_get(const psum_obj_species_desc* d, psum_readback* out) {
             if (!out) return null_argument("out");
-            return species_manager_.leave_buffer(fail_, name, &out->count, &out->dim, out->pos, out->vel);
+            return judged(d, [&] { return species_manager_.leave_buffer(fail_, d->name, &out->count, &out->dim, out->pos, out->vel); });
         }
 
         // runtime introspection of the engine's universe
@@ -414,13 +454,13 @@ namespace psum_runtime {
             using PosV = std::remove_cvref_t<decltype(psum::tag::get<pt::position>(std::declval<P1&>()))>;
             using VelV = std::remove_cvref_t<decltype(psum::tag::get<pt::velocity>(std::declval<P1&>()))>;
             info->dim_mask = Universe::dim_mask;
-            info->pos_scalar = std::is_same_v<typename PosV::Scalar, double> ? 0 : 1;
-            info->vel_scalar = std::is_same_v<typename VelV::Scalar, double> ? 0 : 1;
+            info->pos_scalar = std::is_same_v<typename PosV::Scalar, float> ? PSUM_SCALAR_FLOAT : PSUM_SCALAR_DOUBLE;
+            info->vel_scalar = std::is_same_v<typename VelV::Scalar, float> ? PSUM_SCALAR_FLOAT : PSUM_SCALAR_DOUBLE;
             info->e_order = Universe::e_order;
             info->b_order = Universe::b_order;
             info->auto_wrap = Universe::auto_wrap ? 1 : 0;
             info->enable_float_fields = Universe::enable_float_fields ? 1 : 0;
-            return 0;
+            return PSUM_OK;
         }
 
         // the queue the engine works on, told in plain values
@@ -436,28 +476,107 @@ namespace psum_runtime {
             return PSUM_OK;
         }
 
-        int field_add(const char* n, double v) { return field_operation_.add_field(fail_, n, v); }
-        int field_add_field(const char* d, const char* s) { return field_operation_.add_field_from(fail_, d, s); }
-        int host_field_add_field(const char* d, const char* s) { return field_operation_.host_add_field_from(fail_, d, s); }
-        int host_field_add(const char* n, double v) { return field_operation_.host_add_field(fail_, n, v); }
+        int field_add(const psum_obj_field_desc* d, double v) { return judged(d, [&] { return field_operation_.add(fail_, d->name, v); }); }
+        // dst += src, dst = src
+        int field_add_field(const psum_obj_field_desc* dst, const psum_obj_field_desc* src) {
+            int r = judge(dst);
+            if (!r) r = judge(src);
+            return r ? r : field_operation_.add_from(fail_, dst->name, src->name);
+        }
 
         // batch append + deposit
-        int particles_append_deposit(const char* name, size_t count, const double* pos, const double* vel, const char* field_name, int e_id, double weight, size_t* accepted) {
-            if (!name || !field_name || (!pos && count) || (!vel && count)) return null_argument("name or field_name or pos or vel");
+        int particles_append_deposit(const psum_obj_species_desc* species, size_t count, const double* pos, const double* vel,
+                                     const psum_obj_field_desc* deposit_field, int e_id, double weight, size_t* accepted) {
+            if ((!pos && count) || (!vel && count)) return null_argument("pos or vel");
             if (accepted) *accepted = 0;          // nothing went in unless the port says otherwise
-            const int refused = pos_vel_only(name);
-            if (refused) return refused;
-            return dispatch_species_field(name, field_name, [&](auto dc, auto& grp, auto& f) -> int {
+            int r = judge(species);
+            if (!r) r = judge_read(deposit_field);
+            if (!r) r = pos_vel_only(species->name);
+            if (r) return r;
+            return through_species_field(species->name, deposit_field->name, [&](auto dc, auto& grp, auto& f, failure& why) -> int {
                 constexpr int D = decltype(dc)::value;
                 particle_operation_dispatch::constants<typename Universe::template particle<D>> k;
-                const int need = push_constants(k, grp, name, 0.0, true, weight);
+                const int need = push_constants(k, grp, species->name, 0.0, true, weight, why);
                 if (need) return need;
                 return particle_operation_dispatch::inject_batch<Universe, D>(
-                    mng_, name, grp, f, k, e_id, count, pos, vel, accepted);
+                    mng_, species->name, grp, f, k, e_id, count, pos, vel, accepted);
             });
         }
 
+        // ---------------- an engine as a file, and back ----------------
+        // one mas file with every object the families hold, each under object_manager's key
+        int save_all(const char* path) {
+            if (!path) return null_argument("path");
+            try {
+                mng_.save(path);
+            } catch (const std::exception& e) {
+                return fail_.report(PSUM_ERR_IO, std::string("the file '") + path + "': the engine could not be saved: " + e.what());
+            }
+            return PSUM_OK;
+        }
+
     private:
+        
+        // PSUM_OK when the object is there and as the descriptor says; else the family's word about it
+        template <typename Manager, typename Desc>
+        int judged_by(const Manager& family, const Desc& d) {
+            const int verdict = family.check(d);
+            return verdict == PSUM_ERR_EXISTS ? PSUM_OK : family.report(fail_, verdict, d.name);
+        }
+        // the descriptor pointer, then the name in it: a null one is said by the argument's name
+        template <typename Desc>
+        int present(const Desc* d, const char* argument) {
+            if (!d) return null_argument(argument);
+            if (!d->name) return null_argument(std::string(argument) + "->name");
+            return PSUM_OK;
+        }
+        int judge(const psum_obj_grid_desc* d) { const int r = present(d, "grid"); return r ? r : judged_by(grid_manager_, *d); }
+        int judge(const psum_obj_field_desc* d) { const int r = present(d, "field"); return r ? r : judged_by(field_manager_, *d); }
+        int judge(const psum_obj_species_desc* d) { const int r = present(d, "species"); return r ? r : judged_by(species_manager_, *d); }
+        int judge(const psum_obj_scalar_desc* d) { const int r = present(d, "scalar"); return r ? r : judged_by(scalar_manager_, *d); }
+        int judge(const psum_obj_particle_vector_desc* d) { const int r = present(d, "particles"); return r ? r : judged_by(particle_vector_manager_, *d); }
+        
+        template <typename Desc, typename Work>
+        int judged(const Desc* d, Work&& work) {
+            const int r = judge(d);
+            return r ? r : work();
+        }
+        // the descriptor of the object a name stands for, judged against it: a name of no object is NOT_FOUND
+        int lookup(const char* name, const char* argument, psum_obj_species_desc* d) {
+            if (!name) return null_argument(argument);
+            if (!species_manager_.desc_get(name, d)) return species_manager_.report(fail_, PSUM_ERR_NOT_FOUND, name);
+            return judge(d);
+        }
+        int lookup(const char* name, const char* argument, psum_obj_field_desc* d) {
+            if (!name) return null_argument(argument);
+            if (!field_manager_.desc_get(name, d)) return field_manager_.report(fail_, PSUM_ERR_NOT_FOUND, name);
+            return judge(d);
+        }
+        // the optional descriptor of an operator: absent is fine
+        template <typename Desc>
+        int judge_or_none(const Desc* d) { return d ? judge(d) : PSUM_OK; }
+        // a field a push reads: on the device
+        int judge_read(const psum_obj_field_desc* d) {
+            const int r = judge(d);
+            if (r || d->on_device) return r;
+            return fail_.report(PSUM_ERR_ARG, std::string("the field '") + d->name + "' is a host field: a push reads a device field");
+        }
+        // a field a push deposits onto as it goes: on the device, a double scalar field
+        int judge_deposit(const psum_obj_field_desc* d) {
+            const int r = judge_or_none(d);
+            if (r || !d) return r;
+            if (!d->on_device || !is_double_scalar(d))
+                return fail_.report(PSUM_ERR_ARG, std::string("the field '") + d->name + "' is not a device field of double scalars: a push deposits onto one");
+            return PSUM_OK;
+        }
+        // the same by name; no name is no deposit
+        int judge_deposit(const char* name, psum_obj_field_desc* d) {
+            if (!name) return PSUM_OK;
+            const int r = lookup(name, "deposit_field", d);
+            return r ? r : judge_deposit(d);
+        }
+        static bool is_double_scalar(const psum_obj_field_desc* d) { return d->scalar_kind == PSUM_SCALAR_DOUBLE && d->quantity_size == 1; }
+
         sycl::queue q_{sycl::default_selector()};
         serialization::object_manager mng_;
         failure fail_;                          // handed down to whatever fails in the call: its notes stay until taken, its code is one call's
@@ -467,7 +586,7 @@ namespace psum_runtime {
         field_operation<Universe> field_operation_;   // numerical work on fields
         species_manager<Universe> species_manager_;
         scalar_manager scalar_manager_;           // named int / double values
-        particle_vector_manager<Universe> particle_vector_manager_;   // vector<P> objects: the form particles are inserted in
+        particle_vector_manager<Universe> particle_vector_manager_;   // vector<P> and device_vector<P> objects: the form particles are inserted in
         poisson::slots poisson_slots_;
 
         // a save. The library reports a file it cannot write by an exception;
@@ -478,28 +597,18 @@ namespace psum_runtime {
             } catch (const std::exception&) {
                 return f.report(PSUM_ERR_IO, std::string("the file '") + path + "': the file cannot be written");
             }
-            return 0;
+            return PSUM_OK;
         }
         // the constants a push or a deposit needs.
         // From the three channels: the call, or the species, or the particle
         template <typename Particle, typename Group>
         int push_constants(particle_operation_dispatch::constants<Particle>& k, const Group& grp,
-                           const char* species_name, double q_m, bool deposit, double deposit_weight) {
+                           const char* species_name, double q_m, bool deposit, double deposit_weight, failure& f) {
             using namespace particle_operation_dispatch;
             if (!resolve_q_m(k, grp, q_m) || (deposit && !resolve_weight_charge(k, grp, deposit_weight))) {
-                return species_manager_.report(fail_, PSUM_ERR_ARG, species_name);
+                return species_manager_.report(f, PSUM_ERR_ARG, species_name);
             }
-            return 0;
-        }
-        // fn(dim_constant, vector) on the particle vector a descriptor names,
-        // once the descriptor has been judged against it
-        template <typename F>
-        int dispatch_particle_vector(const psum_obj_particle_vector_desc& d, F&& fn) {
-            return particle_vector_manager_.dispatch(d.name, fail_, [&](auto dim, auto& v) -> int {
-                psum_obj_particle_vector_desc real{};
-                if (!particle_vector_manager_.desc_get(d.name, &real) || real.dim != d.dim) return PSUM_ERR_CONFLICT_TYPE;
-                return fn(dim, v);
-            });
+            return PSUM_OK;
         }
 
         int pos_vel_only(const char* species) {
@@ -507,7 +616,7 @@ namespace psum_runtime {
                 return fail_.report(PSUM_ERR_UNSUPPORTED, std::string("species '") + species
                     + "': this build's particles carry more than position and velocity: they enter by a particle vector");
             }
-            return 0;
+            return PSUM_OK;
         }
         
         int claim_doubles(const std::vector<std::string>& names, failure& f) {
@@ -528,12 +637,35 @@ namespace psum_runtime {
             return PSUM_OK;
         }
         template <typename F>
-        int dispatch_species_field(const char* species_name, const char* field_name, F&& fn) {
-            return species_manager_.dispatch_species(species_name, fail_, [&](auto dc, auto& grp) {
-                return field_manager_.dispatch_field(field_name, fail_, [&](auto& f) {
-                    return fn(dc, grp, f);
-                });
+        int through_species(const char* species_name, const char* deposit_name, F&& fn) {
+            failure why;
+            const int r = fn(why);
+            if (r != PSUM_ERR_NOT_FOUND) {
+                if (r) {                      // said after whatever this call has said already
+                    if (fail_.code == PSUM_OK) fail_.code = why.code;
+                    fail_.notes.insert(fail_.notes.end(), why.notes.begin(), why.notes.end());
+                }
+                return r;
+            }
+            std::string said = std::string("the species '") + species_name + "'";
+            if (deposit_name) said += std::string(" and the field '") + deposit_name + "'";
+            return fail_.report(PSUM_ERR_ARG, said + ": the strategy has no arm for them");
+        }
+        template <typename F>
+        int through_species_field(const char* species_name, const char* field_name, F&& fn) {
+            failure why;                      // what fn and the two dispatches say: the kernel's word first, the notes after it
+            const int r = species_manager_.dispatch_species(species_name, why, [&](auto dc, auto& grp) -> int {
+                return field_manager_.dispatch_field(field_name, why, [&](auto& f) -> int { return fn(dc, grp, f, why); });
             });
+            if (r != PSUM_ERR_NOT_FOUND) {
+                if (r) {                      // said after whatever this call has said already
+                    if (fail_.code == PSUM_OK) fail_.code = why.code;
+                    fail_.notes.insert(fail_.notes.end(), why.notes.begin(), why.notes.end());
+                }
+                return r;
+            }
+            return fail_.report(PSUM_ERR_ARG, std::string("the species '") + species_name + "' and the field '" + field_name
+                                + "': the strategy has no arm for them");
         }
 
     };

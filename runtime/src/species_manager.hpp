@@ -85,8 +85,8 @@ namespace psum_runtime {
             });
         }
 
-        template <typename Group>
-        static status insert_into(Group& grp, const std::vector<typename Group::value_type>& particles, size_t* inserted) {
+        template <typename Group, typename Vector>
+        static status insert_into(Group& grp, const Vector& particles, size_t* inserted) {
             const size_t before = grp.size();
             grp.insert(particles);
             if (inserted) *inserted = grp.size() - before;

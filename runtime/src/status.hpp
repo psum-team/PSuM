@@ -1,6 +1,8 @@
 #ifndef PSUM_RUNTIME_STATUS_HPP
 #define PSUM_RUNTIME_STATUS_HPP
 
+#include "macros.h"
+
 typedef enum psum_status {
     PSUM_OK = 0,
     PSUM_ERR_ARG = -1,                  /* a null pointer or an out-of-range argument */
@@ -13,10 +15,6 @@ typedef enum psum_status {
     PSUM_ERR_CONFLICT_TYPE = -8,        /* same name, but the TYPE invariants of the descriptor differ */
     PSUM_ERR_CONFLICT_VALUE = -9        /* same name and TYPE invariants, but the VALUE invariants differ */
 } psum_status;
-
-/* how much room psum_error.message has.
- * the whole of a longer text is had with psum_engine_last_error_take */
-#define PSUM_ERROR_MESSAGE_MAX 1024
 
 /* the name of a code, "?" when it is none of them. Which family found a failure is not
  * worked into the code: it is said in the failure's own words, psum_error.message */
