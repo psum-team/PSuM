@@ -6,6 +6,7 @@
 #include "families.hpp"
 #include "grid_manager.hpp"
 #include "desc/field_desc.hpp"
+#include "macros.h"
 #include <cstddef>
 #include <unordered_map>
 #include <string>
@@ -47,6 +48,10 @@ namespace psum_runtime {
         status dispatch_host_field(const char* name, failure& f, F&& fn) {
             return fields_.template dispatch_if<is_host_field>(name, f, std::forward<F>(fn));
         }
+        template <typename F>
+        bool find_any_field(const char* name, F&& fn) const {
+            return fields_.find(name, std::forward<F>(fn));
+        }
 
         // ---------------- descriptor interface ----------------
 
@@ -55,13 +60,12 @@ namespace psum_runtime {
         }
         status check(const psum_obj_field_desc& d) const { return fields_.check(d); }
 
-        status create(failure& f, psum_obj_field_desc* d, const char* grid_name) {
-            if (!d || !d->name || !grid_name) return report(f, PSUM_ERR_ARG, "d, d.name or grid_name");
-            psum_obj_grid_desc g = {};
-            if (!grids_.desc_get(grid_name, &g)) {
-                // the grid is the one missing: said by the grid family, with its name
-                return grids_.report(f, PSUM_ERR_NOT_FOUND, grid_name);
-            }
+        status create(failure& f, psum_obj_field_desc* d, const psum_obj_grid_desc* grid) {
+            if (!d || !d->name || !grid || !grid->name) return report(f, PSUM_ERR_ARG, "d, d.name or grid");
+            const int verdict = grids_.check(*grid);
+            if (verdict != PSUM_ERR_EXISTS) return grids_.report(f, verdict, grid->name);
+            const char* const grid_name = grid->name;
+            psum_obj_grid_desc g = *grid;
             if (d->dim != 0 && d->dim != g.dim) return report(f, PSUM_ERR_ARG, d->name);
             d->dim = g.dim;                       // the grid decides the rest
             for (int i = 0; i < g.dim; i++) {
@@ -103,7 +107,7 @@ namespace psum_runtime {
             auto& g = f.getGrid();
             d.dim = N;
             d.quantity_size = Obj::QuantitySize;
-            d.scalar_kind = std::is_same_v<typename Obj::Scalar, float> ? 1 : 0;
+            d.scalar_kind = std::is_same_v<typename Obj::Scalar, float> ? PSUM_SCALAR_FLOAT : PSUM_SCALAR_DOUBLE;
             d.on_device = std::is_same_v<Obj, host_field_t<
                                    N, Obj::QuantitySize, typename Obj::Scalar>> ? 0 : 1;
             [&]<int... D>(std::integer_sequence<int, D...>) {

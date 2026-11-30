@@ -3,12 +3,8 @@
 
 #include <stddef.h>   /* size_t */
 #include <stdint.h>   /* the fixed-width integers */
+#include "../macros.h"
 
-/* Scalar kinds are just the scalar types available in mas files.  */
-enum { PSUM_SCALAR_DOUBLE = 0, PSUM_SCALAR_FLOAT = 1, PSUM_SCALAR_INT = 2,
-       PSUM_SCALAR_INT64 = 3, PSUM_SCALAR_UINT64 = 4, PSUM_SCALAR_UINT32 = 5,
-       PSUM_SCALAR_INT16 = 6, PSUM_SCALAR_UINT16 = 7, PSUM_SCALAR_INT8 = 8, 
-       PSUM_SCALAR_UINT8 = 9, PSUM_SCALAR_BOOL = 10, PSUM_SCALAR_CHAR = 11 };
 
 typedef struct psum_obj_scalar_desc {
     const char* name;

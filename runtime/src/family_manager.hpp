@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <unordered_set>
 #include <cstddef>
 #include <utility>
 #include <vector>
@@ -30,6 +31,7 @@ namespace psum_runtime {
     class family_manager {
         serialization::object_manager& mng_;
         const char* const family_;     // the family name reported
+        mutable std::unordered_set<std::string> resolved_;   // the names looked up with success: the file is not asked for them again
 
         // what a code means, in words; its name for one without words of its own
         inline static const char* meaning_of(int code) {
@@ -81,9 +83,10 @@ namespace psum_runtime {
         bool exists(const char* name) const {
             if (!name) return false;
             bool found = false;
-            [&] <typename... Ts> (type_list<Ts...>) {
+            [&] <typename... Ts> (type_list<Ts...>, bool ask_file) {
                 ([&] { if (!found) found = mng_.template contains<member_t<Ts>>(name); }(), ...);
-            }(types{});
+                if (ask_file) ([&] { if (!found) found = mng_.template available_in_file<member_t<Ts>>(name); }(), ...);
+            }(types{}, !resolved_.count(name));
             return found;
         }
 
@@ -93,13 +96,20 @@ namespace psum_runtime {
         bool find(const char* name, F&& fn) const {
             if (!name) return false;
             bool found = false;
-            [&] <typename... Ts> (type_list<Ts...>) {
+            [&] <typename... Ts> (type_list<Ts...>, bool ask_file) {
                 ([&] {
                     if (found || !mng_.template contains<member_t<Ts>>(name)) return;
                     fn(mng_.template obj<member_t<Ts>>(name), entry_tag<Ts>{});
                     found = true;
                 }(), ...);
-            }(types{});
+                if (ask_file)
+                ([&] {
+                    if (found || !mng_.template available_in_file<member_t<Ts>>(name)) return;
+                    fn(mng_.template obj<member_t<Ts>>(name), entry_tag<Ts>{});
+                    found = true;
+                }(), ...);
+            }(types{}, !resolved_.count(name));
+            if (found) resolved_.insert(name);
             return found;
         }
         // dispatch: run fn(obj) on the family member that exists under `name` and return its result.
@@ -116,7 +126,7 @@ namespace psum_runtime {
             if (!name) return report(f, PSUM_ERR_ARG, "name parameter");
             status r = PSUM_ERR_NOT_FOUND;
             bool done = false;
-            [&] <typename... Ts> (type_list<Ts...>) {
+            [&] <typename... Ts> (type_list<Ts...>, bool ask_file) {
                 ([&] {
                     // the filter must be constexpr: a member the predicate
                     // rejects is never even instantiated, so fn is never
@@ -127,7 +137,16 @@ namespace psum_runtime {
                         done = true;
                     }
                 }(), ...);
-            }(types{});
+                if (ask_file)
+                ([&] {
+                    if constexpr (Pred<member_t<Ts>>::value) {            // then the file the manager is bound to
+                        if (done || !mng_.template available_in_file<member_t<Ts>>(name)) return;
+                        r = status(fn(mng_.template obj<member_t<Ts>>(name)));
+                        done = true;
+                    }
+                }(), ...);
+            }(types{}, !resolved_.count(name));
+            if (done) resolved_.insert(name);
             if (done) return report(f, r, name);
             return report(f, PSUM_ERR_NOT_FOUND, name);   // no member of the window under the name
         }
@@ -135,9 +154,11 @@ namespace psum_runtime {
         template <typename T>
         T& get(const char* name) const {
             static_assert(family_member<Family, T>, "get<T>: T is not one of this family's types");
-            if (!name || !mng_.template contains<T>(name))
+            if (!name || !(mng_.template contains<T>(name)
+                           || (!resolved_.count(name) && mng_.template available_in_file<T>(name))))
                 throw std::runtime_error(std::string("family_manager: no object named '")
                                          + (name ? name : "") + "' of the requested type");
+            resolved_.insert(name);
             return mng_.template obj<T>(name);
         }
 

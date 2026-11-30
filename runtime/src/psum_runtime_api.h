@@ -3,6 +3,8 @@
 
 #include <stddef.h>   /* size_t */
 
+/* Every PSUM_* constant and macro of the runtime */
+#include "macros.h"
 /* The code of every int-returning port: one system from the managers to here,
  * with the functions that decode it. */
 #include "status.hpp"
@@ -55,19 +57,6 @@ extern "C" {
 int psum_engine_universe_info(psum_engine_t engine, psum_universe_info* info);
 int psum_engine_queue_info(psum_engine_t engine, psum_queue_info* info);
 
-/* E strategy ids: bit 2 = direct (else gradient), bit 1 = axisymmetric (else cartesian). */
-enum { PSUM_E_GRADIENT_CARTESIAN = 0, PSUM_E_GRADIENT_AXISYM = 1, PSUM_E_DIRECT_CARTESIAN = 2, PSUM_E_DIRECT_AXISYM = 3 };
-/* B strategy ids: bit 1 = axisymmetric (else cartesian). */
-enum { PSUM_B_CARTESIAN = 0, PSUM_B_AXISYM = 1 };
-
-/* solver kinds: one slot per dimension; the 2d slot is cartesian or axisymmetric */
-enum { PSUM_POISSON_1D = 0, PSUM_POISSON_2D_CARTESIAN, PSUM_POISSON_2D_AXISYMMETRIC, PSUM_POISSON_3D };
-/* per-edge condition kinds; periodic edges stay unset inside the solvers */
-enum { PSUM_BC_PERIODIC = 0, PSUM_BC_DIRICHLET = 1, PSUM_BC_ROBIN = 2, PSUM_BC_NEUMANN = 3 };
-
-/* geometry kinds for the density conversion */
-enum { PSUM_GEOMETRY_CARTESIAN = 0, PSUM_GEOMETRY_AXISYMMETRIC = 1 };
-
 /* NULL when no engine can be made */
 psum_engine_t psum_engine_create(void);
 
@@ -86,6 +75,13 @@ typedef struct psum_failure {
 int psum_engine_last_error_take(psum_engine_t engine, psum_failure* out);
 
 int psum_engine_last_error_release(psum_engine_t engine, psum_failure* failure);
+
+/* an engine as a mas file: store every serializable object it holds (grids, fields, species, scalars, etc.) */
+int psum_engine_save(psum_engine_t engine, const char* file);
+
+/* an engine made from what psum_engine_save wrote, the other way than psum_engine_create.
+ * NULL when no engine can be made: the file is not there, or cannot be read */
+psum_engine_t psum_engine_restore(const char* file);
 
 // ---------- operator descriptors and query structs -------------------
 
@@ -113,7 +109,7 @@ typedef struct psum_opt_boris_desc {
     double deposit_weight;       /* weight x charge per particle; NaN: see the particle constants */
 } psum_opt_boris_desc;
 
-/* free flight (x += v dt); deposit (and its gate) only with a field */
+/* free flight (x += v dt); deposit (and its gate) only with a field, a device field */
 typedef struct psum_opt_drift_desc {
     const char* species;
     double dt;
@@ -147,17 +143,13 @@ typedef struct psum_opt_poisson_body_desc {
 typedef struct psum_opt_poisson_conductor_body_desc {
     int body;                    /* index into psum_opt_poisson_desc.bodies */
     const char* name;            /* names the managed double holding the value */
-    double value;                /* potential the body is held at, to start with */
+    double value;                /* potential the body is held at, to start with; NaN: the double of that name is taken as it is */
 } psum_opt_poisson_conductor_body_desc;
 
 typedef struct psum_opt_poisson_dielectric_body_desc {
     int body;                    /* index into psum_opt_poisson_desc.bodies */
     double epsilon;              /* permittivity inside it */
 } psum_opt_poisson_dielectric_body_desc;
-
-/* how a 2d cartesian grid reads a body: cut it at z = body_slice_z, or keep
- * every (x, y) whose vertical line meets it */
-enum { PSUM_BODY_SLICE = 0, PSUM_BODY_PROJECT = 1 };
 
 /* a poisson slot setup */
 typedef struct psum_opt_poisson_desc {
@@ -192,10 +184,9 @@ int psum_engine_destroy(psum_engine_t engine);
 
 int psum_engine_grid_create(psum_engine_t engine, psum_obj_grid_desc* grid);
 
-int psum_engine_field_create(psum_engine_t engine, psum_obj_field_desc* field,
-                             const char* grid_name);
+int psum_engine_field_create(psum_engine_t engine, psum_obj_field_desc* field, const psum_obj_grid_desc* grid);
 
-int psum_engine_field_fill(psum_engine_t engine, const char* name, double value);
+int psum_engine_field_fill(psum_engine_t engine, const psum_obj_field_desc* field, double value);
 
 int psum_engine_particles_create(psum_engine_t engine, psum_obj_species_desc* species);
 
@@ -204,20 +195,15 @@ int psum_engine_scalar_create(psum_engine_t engine, psum_obj_scalar_desc* scalar
 int psum_engine_scalar_desc_get(psum_engine_t engine, const char* name, psum_obj_scalar_desc* out);
 
 /* the value of a scalar. return or PSUM_ERR_CONFLICT_TYPE in failure. never makes new one */
-int psum_engine_scalar_get_int(psum_engine_t engine, const char* name, int* out);
-int psum_engine_scalar_get_double(psum_engine_t engine, const char* name, double* out);
-int psum_engine_scalar_set_int(psum_engine_t engine, const char* name, int value);
-int psum_engine_scalar_set_double(psum_engine_t engine, const char* name, double value);
+int psum_engine_scalar_get_int(psum_engine_t engine, const psum_obj_scalar_desc* scalar, int* out);
+int psum_engine_scalar_get_double(psum_engine_t engine, const psum_obj_scalar_desc* scalar, double* out);
+int psum_engine_scalar_set_int(psum_engine_t engine, const psum_obj_scalar_desc* scalar, int value);
+int psum_engine_scalar_set_double(psum_engine_t engine, const psum_obj_scalar_desc* scalar, double value);
 
 /* pick up value by psum_scalar_value, suitable for any scalar kind. */
-int psum_engine_scalar_get(psum_engine_t engine, const char* name, psum_scalar_value* out);
-int psum_engine_scalar_set(psum_engine_t engine, const char* name, const psum_scalar_value* value);
+int psum_engine_scalar_get(psum_engine_t engine, const psum_obj_scalar_desc* scalar, psum_scalar_value* out);
+int psum_engine_scalar_set(psum_engine_t engine, const psum_obj_scalar_desc* scalar, const psum_scalar_value* value);
 
-/* create from name + necessary parameters and RETURN an authentic desc */
-int psum_engine_field_create_on_grid(psum_engine_t engine,
-                                     const char* field_name, const char* grid_name,
-                                     int quantity_size, int scalar_kind, int on_device,
-                                     psum_obj_field_desc* out);
 /* typed desc query: decide existence and fill invariants of the named
  * object; NOT_FOUND, said by the family, when absent. */
 int psum_engine_grid_desc_get(psum_engine_t engine, const char* name, psum_obj_grid_desc* out);
@@ -231,106 +217,93 @@ int psum_engine_particle_vector_create(psum_engine_t engine, psum_obj_particle_v
 
 int psum_engine_particle_vector_desc_get(psum_engine_t engine, const char* name, psum_obj_particle_vector_desc* out);
 
-int psum_engine_particle_vector_count(psum_engine_t engine, const char* name, size_t* count);
+int psum_engine_particle_vector_count(psum_engine_t engine, const psum_obj_particle_vector_desc* vector, size_t* count);
 
-int psum_engine_species_insert(psum_engine_t engine, const char* species, const psum_obj_particle_vector_desc* particles);
+int psum_engine_species_insert(psum_engine_t engine, const psum_obj_species_desc* species, const psum_obj_particle_vector_desc* particles);
 
 /* pos/vel point to `dim` doubles each (dim as given at creation). 
  * Return PSUM_ERR_UNSUPPORTED in a universe where particles carry more property than vel and pos.*/
-int psum_engine_particles_append(psum_engine_t engine, const char* name, const double* pos, const double* vel);
+int psum_engine_particles_append(psum_engine_t engine, const psum_obj_species_desc* species, const double* pos, const double* vel);
 
 /* batch append: pos/vel each hold dim*count doubles, one upload + insert */
-int psum_engine_particles_append_n(psum_engine_t engine, const char* name,
+int psum_engine_particles_append_n(psum_engine_t engine, const psum_obj_species_desc* species,
                                    size_t count, const double* pos, const double* vel);
 
 /* batch append + deposit in one shot */
-int psum_engine_particles_append_deposit(psum_engine_t engine, const char* name,
+int psum_engine_particles_append_deposit(psum_engine_t engine, const psum_obj_species_desc* species,
                                          size_t count, const double* pos, const double* vel,
-                                         const char* deposit_field, int e_id, double weight,
+                                         const psum_obj_field_desc* deposit_field, int e_id, double weight,
                                          size_t* accepted);
 
-int psum_engine_particles_count(psum_engine_t engine, const char* name, size_t* count);
+int psum_engine_particles_count(psum_engine_t engine, const psum_obj_species_desc* species, size_t* count);
 
 /* compacts the species: lazily deleted (invalid) slots are removed */
-int psum_engine_particles_compress(psum_engine_t engine, const char* name);
+int psum_engine_particles_compress(psum_engine_t engine, const psum_obj_species_desc* species);
 
-int psum_engine_leave_buffer_get(psum_engine_t engine, const char* species, psum_readback* out);
+int psum_engine_leave_buffer_get(psum_engine_t engine, const psum_obj_species_desc* species, psum_readback* out);
 
 /* shape queries so callers can size buffers exactly */
-int psum_engine_particles_size(psum_engine_t engine, const char* name, size_t* count, int* dim);
-/* node_counts needs room for 3 ints (only `dim` written) */
-int psum_engine_field_shape(psum_engine_t engine, const char* name, psum_field_shape* shape);
-int psum_engine_host_field_shape(psum_engine_t engine, const char* name, psum_field_shape* shape);
+int psum_engine_particles_size(psum_engine_t engine, const psum_obj_species_desc* species, size_t* count, int* dim);
+/* the shape of one field, filled by the runtime */
+int psum_engine_field_shape(psum_engine_t engine, const psum_obj_field_desc* field, psum_field_shape* shape);
 
-int psum_engine_particles_get(psum_engine_t engine, const char* name, size_t index, double* pos, double* vel);
+int psum_engine_particles_get(psum_engine_t engine, const psum_obj_species_desc* species, size_t index, double* pos, double* vel);
 
 /* bulk read-back: pos/vel each hold dim*valid_count doubles;
  * valid particles packed in order */
-int psum_engine_particles_get_all(psum_engine_t engine, const char* name, double* pos, double* vel);
+int psum_engine_particles_get_all(psum_engine_t engine, const psum_obj_species_desc* species, double* pos, double* vel);
 
 /* in-place += value on every node (background charge & friends) */
-int psum_engine_field_add(psum_engine_t engine, const char* name, double value);
-int psum_engine_host_field_add(psum_engine_t engine, const char* name, double value);
+int psum_engine_field_add(psum_engine_t engine, const psum_obj_field_desc* field, double value);
 /* dst += src element-wise (matching dims/QS) */
-int psum_engine_field_add_field(psum_engine_t engine, const char* dst, const char* src);
-int psum_engine_host_field_add_field(psum_engine_t engine, const char* dst, const char* src);
+int psum_engine_field_add_field(psum_engine_t engine, const psum_obj_field_desc* dst, const psum_obj_field_desc* src);
 
 int psum_engine_poisson_init(psum_engine_t engine, const psum_opt_poisson_desc* poisson);
 
 int psum_engine_poisson_set_bc_value(psum_engine_t engine, int solver_kind, int boundary_index, double value);
 
 /* sets the value of a conductor body: every solver holding it reads the
- * value at each solve, no re-init. PSUM_OK / PSUM_ERR_ARG no name /
+ * value at each solve, no re-init. PSUM_ERR_ARG a null descriptor /
  * PSUM_ERR_NOT_FOUND no conductor of that name */
-int psum_engine_poisson_set_body_value(psum_engine_t engine, const char* name, double value);
+int psum_engine_poisson_set_body_value(psum_engine_t engine, const psum_obj_scalar_desc* conductor, double value);
 
-/* solves rho -> phi; device flavor takes device scalar fields (data
- * pointers straight into the solver) */
-int psum_engine_poisson_solve_d(psum_engine_t engine, int solver_kind, const char* rho_name, const char* phi_name);
-
-/* host flavor takes HOST scalar fields (needs a host backend) */
-int psum_engine_poisson_solve_h(psum_engine_t engine, int solver_kind, const char* rho_name, const char* phi_name);
-
-/* host scalar fields (QS=1) for the host solve flavor */
-/* host fields mirror the device window (qs per dimension, scalar kind) */
-int psum_engine_host_field_fill(psum_engine_t engine, const char* name, double value);
-int psum_engine_host_field_get_node(psum_engine_t engine, const char* name, const int* node_indices, double* value);
+/* solves rho -> phi; two double scalar fields of one side (device fields: data
+ * pointers straight into the solver; host fields: needs a host backend) */
+int psum_engine_poisson_solve(psum_engine_t engine, int solver_kind,
+                                const psum_obj_field_desc* rho, const psum_obj_field_desc* phi);
 
 /* drift: the free-flight operator (x += v dt) for every particle */
 int psum_engine_drift(psum_engine_t engine, const psum_opt_drift_desc* drift);
 
-/* one leapfrog step (E-only kick + drift) for every particle in the chosen species. */
+/* one leapfrog step (E-only kick + drift) for every particle in the chosen species; e_field is a device field. */
 int psum_engine_leapfrog(psum_engine_t engine, const psum_opt_leapfrog_desc* push);
 
-/* one Boris step (rotation + drift); deposit parameters as above */
+/* one Boris step (rotation + drift); e_field and b_field are device fields, deposit parameters as above */
 int psum_engine_boris(psum_engine_t engine, const psum_opt_boris_desc* boris);
 
-/* adds weight x charge of every particle onto the scalar field. */
+/* adds weight x charge of every particle onto the scalar field, a device field. */
 int psum_engine_deposit(psum_engine_t engine, const psum_opt_deposit_desc* deposit);
 
-/* one node value of a field; indices has one entry per grid dimension, range-checked */
-int psum_engine_field_get_node(psum_engine_t engine, const char* name, const int* node_indices, double* value);
+/* one node value of a field; indices has one entry per grid dimension, range-checked.
+ * value has room for quantity_size doubles */
+int psum_engine_field_get_node(psum_engine_t engine, const psum_obj_field_desc* field, const int* node_indices, double* value);
 
-/* zeroes a field (device and host variants) */
-int psum_engine_field_set_zero(psum_engine_t engine, const char* name);
-int psum_engine_host_field_set_zero(psum_engine_t engine, const char* name);
+/* zeroes a field */
+int psum_engine_field_set_zero(psum_engine_t engine, const psum_obj_field_desc* field);
 
 /* deposited charge -> density: v *= scale / cell measure */
-int psum_engine_deposit_to_density(psum_engine_t engine, const char* name, int geometry, double scale);
+int psum_engine_deposit_to_density(psum_engine_t engine, const psum_obj_field_desc* field, int geometry, double scale);
 
 /* same grid dim, same QS: copies with double<->float conversion
  * (either direction; identical scalars also fine) */
-int psum_engine_field_copy(psum_engine_t engine, const char* dst_name, const char* src_name);
-int psum_engine_host_field_copy(psum_engine_t engine, const char* dst_name, const char* src_name);
+int psum_engine_field_copy(psum_engine_t engine, const psum_obj_field_desc* dst, const psum_obj_field_desc* src);
 
-/* save one object (species / device field / host field) into a named .mas
- * archive (replace mode) */
-int psum_engine_species_save_mas(psum_engine_t engine, const char* species, const char* file);
-int psum_engine_field_save_mas(psum_engine_t engine, const char* field, const char* file);
-int psum_engine_host_field_save_mas(psum_engine_t engine, const char* field, const char* file);
+/* save one object (species / field) into a named .mas archive (replace mode) */
+int psum_engine_species_save_mas(psum_engine_t engine, const psum_obj_species_desc* species, const char* file);
+int psum_engine_field_save_mas(psum_engine_t engine, const psum_obj_field_desc* field, const char* file);
 
-int psum_engine_particle_vector_load_mas(psum_engine_t engine, const char* name, const char* file);
-int psum_engine_particle_vector_save_mas(psum_engine_t engine, const char* name, const char* file);
+int psum_engine_particle_vector_load_mas(psum_engine_t engine, const psum_obj_particle_vector_desc* vector, const char* file);
+int psum_engine_particle_vector_save_mas(psum_engine_t engine, const psum_obj_particle_vector_desc* vector, const char* file);
 
 int psum_engine_particle_mas_prototype(psum_engine_t engine, int dim, const char* file);
 int psum_engine_particle_vector_mas_prototype(psum_engine_t engine, int dim, const char* file);

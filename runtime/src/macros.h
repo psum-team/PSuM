@@ -1,0 +1,73 @@
+#ifndef PSUM_RUNTIME_MACROS_H
+#define PSUM_RUNTIME_MACROS_H
+
+/* Every PSUM_* constant and macro of the runtime, in one place: the C interface and whatever
+ * inside uses the values include this, so no file assumes what a value means. */
+
+/* how much room psum_error.message has; the whole of a longer text is had with
+ * psum_engine_last_error_take */
+#define PSUM_ERROR_MESSAGE_MAX 1024
+
+/* scalar kinds: the scalar types a mas file holds */
+enum { PSUM_SCALAR_DOUBLE = 0, PSUM_SCALAR_FLOAT = 1, PSUM_SCALAR_INT = 2,
+       PSUM_SCALAR_INT64 = 3, PSUM_SCALAR_UINT64 = 4, PSUM_SCALAR_UINT32 = 5,
+       PSUM_SCALAR_INT16 = 6, PSUM_SCALAR_UINT16 = 7, PSUM_SCALAR_INT8 = 8,
+       PSUM_SCALAR_UINT8 = 9, PSUM_SCALAR_BOOL = 10, PSUM_SCALAR_CHAR = 11 };
+
+/* E strategy ids: bit 2 = direct (else gradient), bit 1 = axisymmetric (else cartesian) */
+enum { PSUM_E_GRADIENT_CARTESIAN = 0, PSUM_E_GRADIENT_AXISYM = 1, PSUM_E_DIRECT_CARTESIAN = 2, PSUM_E_DIRECT_AXISYM = 3 };
+/* B strategy ids: bit 1 = axisymmetric (else cartesian) */
+enum { PSUM_B_CARTESIAN = 0, PSUM_B_AXISYM = 1 };
+/* the bits a strategy id is read by */
+enum { PSUM_STRATEGY_AXISYMMETRIC = 1, PSUM_STRATEGY_DIRECT = 2 };
+
+/* solver kinds: one slot per dimension; the 2d slot is cartesian or axisymmetric */
+enum { PSUM_POISSON_1D = 0, PSUM_POISSON_2D_CARTESIAN, PSUM_POISSON_2D_AXISYMMETRIC, PSUM_POISSON_3D };
+/* per-face condition kinds; periodic faces stay unset inside the solvers */
+enum { PSUM_BC_PERIODIC = 0, PSUM_BC_DIRICHLET = 1, PSUM_BC_ROBIN = 2, PSUM_BC_NEUMANN = 3 };
+
+/* geometry kinds for the density conversion */
+enum { PSUM_GEOMETRY_CARTESIAN = 0, PSUM_GEOMETRY_AXISYMMETRIC = 1 };
+
+/* how a 2d cartesian grid reads a body: cut it at z = body_slice_z, or keep every (x, y) whose
+ * vertical line meets it */
+enum { PSUM_BODY_SLICE = 0, PSUM_BODY_PROJECT = 1 };
+
+/* The universe of a build is configured by compile-time definitions; a definition given on the
+ * compiler's command line wins, otherwise the default here applies. */
+#ifndef PSUM_POS_SCALAR
+#define PSUM_POS_SCALAR double
+#endif
+#ifndef PSUM_VEL_SCALAR
+#define PSUM_VEL_SCALAR double
+#endif
+#ifndef PSUM_E_ORDER
+#define PSUM_E_ORDER 1
+#endif
+#ifndef PSUM_B_ORDER
+#define PSUM_B_ORDER 1
+#endif
+#ifndef PSUM_DIM_MASK
+#define PSUM_DIM_MASK 8
+#endif
+#ifndef PSUM_AUTO_WRAP
+#define PSUM_AUTO_WRAP 0
+#endif
+#ifndef PSUM_ENABLE_FLOAT_FIELDS
+#define PSUM_ENABLE_FLOAT_FIELDS 0
+#endif
+/* the properties a particle of this build carries beyond pos/vel */
+#ifndef PSUM_BIND_MASS
+#define PSUM_BIND_MASS 0
+#endif
+#ifndef PSUM_BIND_CHARGE
+#define PSUM_BIND_CHARGE 0
+#endif
+#ifndef PSUM_BIND_WEIGHT
+#define PSUM_BIND_WEIGHT 0
+#endif
+#ifndef PSUM_BIND_SEED
+#define PSUM_BIND_SEED 0
+#endif
+
+#endif /* PSUM_RUNTIME_MACROS_H */
