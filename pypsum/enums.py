@@ -17,6 +17,12 @@ class BC(_Enum):
     Neumann = C.PSUM_BC_NEUMANN
 
 
+class Boundary(_Enum):
+    """How a node on a side of a grid is measured when a deposit becomes a density."""
+    Full = C.PSUM_BOUNDARY_FULL_VOLUME
+    Half = C.PSUM_BOUNDARY_HALF_VOLUME
+
+
 class Geometry(_Enum):
     Cartesian = C.PSUM_GEOMETRY_CARTESIAN
     Axisymmetric = C.PSUM_GEOMETRY_AXISYMMETRIC

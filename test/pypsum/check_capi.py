@@ -1,6 +1,6 @@
 """Holds pypsum/capi.py against the C header it restates, through the C compiler.
 
-    python3 test/pypsum/check_capi [<runtime/src dir>]
+    python3 test/pypsum/check_capi [<runtime/include dir>]
 
 A C++ file is written from capi's declarations and compiled against the header:
   - every port: a static_assert that the library function has the return type and the
@@ -22,7 +22,7 @@ import tempfile
 
 import pypsum.capi as capi                         # the module itself: the switch gates pypsum.capi, not this
 
-SRC = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(capi.__file__)), "..", "runtime", "src")
+SRC = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(capi.__file__)), "..", "runtime", "include")
 
 # every simple ctypes type, so that a wrong one in a signature is compared, not refused
 SIMPLE = {capi.c.c_void_p: "psum_engine_t", capi.c.c_char_p: "char*", capi.text: "char*", capi.c.c_char: "char", capi.c.c_bool: "bool",
@@ -46,19 +46,18 @@ def cpp_type(t):
 
 def header_sets():
     text = ""
-    for name in ["psum_runtime_api.h", "status.hpp", "desc/scalar_desc.hpp", "desc/grid_desc.hpp", "desc/field_desc.hpp",
+    for name in ["psum_runtime_api.h", "macros.h", "status.hpp", "desc/scalar_desc.hpp", "desc/grid_desc.hpp", "desc/field_desc.hpp",
                  "desc/species_desc.hpp", "desc/particle_vector_desc.hpp"]:
-        text += open(os.path.join(SRC, name), encoding="utf-8").read() + "\n"
+        text += open(os.path.join(SRC, "psum_runtime", name), encoding="utf-8").read() + "\n"
     text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
     text = re.sub(r"//[^\n]*", " ", text)
     body = text[text.index("extern \"C\""):] if "extern \"C\"" in text else ""
     functions = set(re.findall(r"\b(psum_engine_\w+)\s*\(", body)) - {"psum_engine_t"}
     constants = set(re.findall(r"\b(PSUM_[A-Z_0-9]+)\s*=", text)) | set(re.findall(r"\b(PSUM_[A-Z_0-9]+)\s*[,}]", text))
-    constants |= set(re.findall(r"#define\s+(PSUM_[A-Z_0-9]+)\s+[^\s(]", text))      # a macro with a value, not a function-like one
+    constants |= set(re.findall(r"#define\s+(PSUM_[A-Z_0-9]+)\s+\(?\s*-?\d", text))      # a macro with a number for its value
     text = re.sub(r"typedef enum\s*\w*\s*\{.*?\}\s*psum_\w+\s*;", " ", text, flags=re.S)   # the enums are not structures
     structures = set(re.findall(r"\}\s*(psum_\w+)\s*;", text))
-    constants -= {"PSUM_RUNTIME_API_H", "PSUM_RUNTIME_STATUS_HPP", "PSUM_RUNTIME_SCALAR_DESC_HPP", "PSUM_RUNTIME_GRID_DESC_HPP",
-                  "PSUM_RUNTIME_FIELD_DESC_HPP", "PSUM_RUNTIME_SPECIES_DESC_HPP", "PSUM_RUNTIME_PARTICLE_VECTOR_DESC_HPP"}
+    constants = {name for name in constants if not name.endswith("_H")}       # the guards of the headers are no constants
     return functions, structures, constants
 
 
@@ -79,7 +78,7 @@ def main():
 
     # ---- the C++ file: one static_assert per port, one line per field and per constant ----
     body = []                                   # what runs; what precedes is at file scope
-    out = ["#include <cstddef>", "#include <cstdio>", "#include <type_traits>", '#include "psum_runtime_api.h"',
+    out = ["#include <cstddef>", "#include <cstdio>", "#include <type_traits>", '#include "psum_runtime/psum_runtime_api.h"',
            "template <class T> struct noconst { using type = T; };",
            "template <class T> struct noconst<const T*> { using type = T*; };",
            "template <class F> struct strip;",
@@ -90,7 +89,7 @@ def main():
         result, arguments = capi.SIGNATURES[name]
         out.append('static_assert(std::is_same<typename strip<decltype(&%s)>::type, %s*(%s)>::value, "%s");'
                    % (name, cpp_type(result), ", ".join(cpp_type(a) for a in arguments), name))
-    for s in capi.STRUCTURES:                                # the type of every field, by the compiler too
+    for s in capi.STRUCTURES:                                # the type of every field, by the compiler too: two pointers are of one size
         for name, ctype, *_ in s._fields_:
             out.append('static_assert(std::is_same<typename noconst<decltype(((%s*)nullptr)->%s)>::type, %s>::value, "%s.%s");'
                        % (s.__name__, name, cpp_type(ctype), s.__name__, name))

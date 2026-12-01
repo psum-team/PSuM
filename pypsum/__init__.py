@@ -27,8 +27,10 @@ _builds = {
 }
 # the names of the layer a user writes against, and the module of pypsum each is in
 _layer = {"Engine": "engine", "Grid": "grid", "Field": "field", "Species": "species", "ParticleVector": "particle_vector",
-          "Scalar": "scalar", "Poisson": "poisson", "PsumError": "errors", "ParticleReadback": "particle_readback",
-          "BC": "enums", "Geometry": "enums", "Kind": "enums", "BKind": "enums", "Solver": "enums", "Mapping": "enums"}
+          "Scalar": "scalar", "Poisson": "poisson", "PsumError": "errors", "ParticleExport": "particle_export",
+          "BC": "enums", "Geometry": "enums", "Boundary": "enums", "Kind": "enums", "BKind": "enums", "Solver": "enums",
+          "Mapping": "enums",
+          "EDGES": "enums"}       # the faces of a grid by name, what a Poisson's edges are given by
 
 _loaded = {}
 
@@ -101,3 +103,9 @@ def __getattr__(name):
 
 
 __all__ = ["MasFile", "PsumError", "capi"] + list(_layer)
+
+
+def __dir__():
+    """Every name the package gives, the ones fetched on the first use included: what dir() lists,
+    what completion and a tool that reads the package by reflection go by."""
+    return sorted(set(globals()) | set(__all__))

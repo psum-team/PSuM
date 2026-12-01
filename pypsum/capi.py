@@ -5,7 +5,8 @@ their signatures, the structures, the constants. A port returns the code it retu
 nothing here reads a code, raises, keeps a handle or shapes a result. That is the layer 
 above: the classes of pypsum (engine.py, grid.py, field.py, etc.).
 
-The declarations restate runtime/src/psum_runtime_api.h and the headers it includes. When
+The declarations restate runtime/include/psum_runtime/psum_runtime_api.h and the headers it
+includes. When
 that header changes, this file changes the same way. check_capi.py holds the two against
 each other, through the C compiler: run it whenever the header changes.
 """
@@ -49,10 +50,17 @@ PSUM_SCALAR_INT16, PSUM_SCALAR_UINT16, PSUM_SCALAR_INT8, PSUM_SCALAR_UINT8, PSUM
 # psum_runtime_api.h
 PSUM_E_GRADIENT_CARTESIAN, PSUM_E_GRADIENT_AXISYM, PSUM_E_DIRECT_CARTESIAN, PSUM_E_DIRECT_AXISYM = range(4)
 PSUM_B_CARTESIAN, PSUM_B_AXISYM = 0, 1
+PSUM_STRATEGY_AXISYMMETRIC, PSUM_STRATEGY_DIRECT = 1, 2   # the bits a strategy id is read by
 PSUM_POISSON_1D, PSUM_POISSON_2D_CARTESIAN, PSUM_POISSON_2D_AXISYMMETRIC, PSUM_POISSON_3D = range(4)
 PSUM_BC_PERIODIC, PSUM_BC_DIRICHLET, PSUM_BC_ROBIN, PSUM_BC_NEUMANN = range(4)
 PSUM_GEOMETRY_CARTESIAN, PSUM_GEOMETRY_AXISYMMETRIC = 0, 1
+PSUM_BOUNDARY_FULL_VOLUME, PSUM_BOUNDARY_HALF_VOLUME = 0, 1   # a node on a side of the grid: a whole cell's measure, or the half there
+PSUM_REDUCE_SUM, PSUM_REDUCE_MAX, PSUM_REDUCE_MIN = range(3)   # what field_reduce reduces
 PSUM_BODY_SLICE, PSUM_BODY_PROJECT = 0, 1
+# the universe of a build, as the header defaults it; the build's own values are psum_engine_universe_info's
+PSUM_E_ORDER, PSUM_B_ORDER, PSUM_DIM_MASK, PSUM_AUTO_WRAP = 1, 1, 8, 0
+PSUM_ENABLE_FLOAT_FIELDS, PSUM_BIND_MASS, PSUM_BIND_CHARGE = 0, 0, 0
+PSUM_BIND_WEIGHT, PSUM_BIND_SEED = 0, 0
 
 
 # ---- the one function of status.hpp: static inline there, so not in the library -----
@@ -110,7 +118,8 @@ class psum_obj_species_desc(c.Structure):   # desc/species_desc.hpp
 
 class psum_obj_particle_vector_desc(c.Structure):   # desc/particle_vector_desc.hpp
     _fields_ = [("name", c.c_char_p),
-                ("dim", c.c_int)]           # of the particles it holds
+                ("dim", c.c_int),           # of the particles it holds, 1..3
+                ("on_device", c.c_int)]     # 1: a device_vector<P> on the device / 0: a std::vector<P> on the host
 
 
 class psum_error(c.Structure):              # what the engine still holds of a failure
@@ -126,7 +135,8 @@ class psum_failure(c.Structure):            # a failure taken whole: its notes a
 
 
 class psum_universe_info(c.Structure):      # out: 0 = double / cartesian, 1 = float / axisymmetric, for the first six
-    _fields_ = [(n, c.c_int) for n in ("dim_mask", "pos_scalar", "vel_scalar", "e_order", "b_order", "auto_wrap", "enable_float_fields")]
+    _fields_ = [(n, c.c_int) for n in ("dim_mask", "pos_scalar", "vel_scalar", "e_order", "b_order", "auto_wrap", "enable_float_fields",
+                                       "particle_has_mass", "particle_has_charge", "particle_has_weight", "particle_has_random_seed")]
 
 
 class psum_queue_info(c.Structure):         # the queue the engine works on, told in plain values
@@ -138,7 +148,7 @@ class psum_queue_info(c.Structure):         # the queue the engine works on, tol
 
 
 class psum_opt_leapfrog_desc(c.Structure):  # one leapfrog step (E-only kick + drift), runtime-fused deposit
-    _fields_ = [("species", c.c_char_p), ("e_field", c.c_char_p),
+    _fields_ = [("species", c.c_char_p), ("e_field", c.c_char_p),   # a device field, by name
                 ("e_id", c.c_int),          # strategy id, see PSUM_E_*
                 ("dt", c.c_double),
                 ("deposit_field", c.c_char_p),  # NULL: no deposit (gate uses e_field grid)
@@ -164,16 +174,20 @@ class psum_opt_drift_desc(c.Structure):     # free flight (x += v dt); deposit (
 
 
 class psum_opt_deposit_desc(c.Structure):   # standalone deposit of a whole species onto a scalar field
-    _fields_ = [("species", c.c_char_p), ("field", c.c_char_p),
+    _fields_ = [("species", c.c_char_p), ("field", c.c_char_p),   # a device field, by name
                 ("e_id", c.c_int),
                 ("weight", c.c_double)]     # weight x charge per particle; NaN: see the particle constants
 
 
-class psum_readback(c.Structure):           # read-back arrays; pos/vel NULL to query shapes only
+class psum_particles_export(c.Structure):   # read-back arrays; NULL: the shape only, or a property the universe does not carry
     _fields_ = [("count", c.c_size_t),      # filled by the runtime
                 ("dim", c.c_int),           # filled by the runtime
                 ("pos", P(c.c_double)),     # dim*count doubles, or NULL
-                ("vel", P(c.c_double))]     # dim*count doubles, or NULL
+                ("vel", P(c.c_double)),     # dim*count doubles, or NULL
+                ("mass", P(c.c_double)),    # count doubles, or NULL
+                ("charge", P(c.c_double)),  # count doubles, or NULL
+                ("weight", P(c.c_double)),  # count doubles, or NULL
+                ("random_seed", P(c.c_uint32))]   # count values, or NULL
 
 
 class psum_opt_poisson_body_desc(c.Structure):
@@ -185,7 +199,7 @@ class psum_opt_poisson_body_desc(c.Structure):
 class psum_opt_poisson_conductor_body_desc(c.Structure):
     _fields_ = [("body", c.c_int),          # index into psum_opt_poisson_desc.bodies
                 ("name", c.c_char_p),       # names the managed double holding the value
-                ("value", c.c_double)]      # potential the body is held at, to start with
+                ("value", c.c_double)]      # potential the body is held at, to start with; NaN: the double of that name as it is
 
 
 class psum_opt_poisson_dielectric_body_desc(c.Structure):
@@ -221,101 +235,115 @@ class psum_field_shape(c.Structure):        # shape of one field, filled by the 
 STRUCTURES = (psum_obj_scalar_desc, psum_scalar_value, psum_obj_grid_desc, psum_obj_field_desc, psum_obj_species_desc,
               psum_obj_particle_vector_desc, psum_error, psum_failure, psum_universe_info, psum_queue_info,
               psum_opt_leapfrog_desc, psum_opt_boris_desc,
-              psum_opt_drift_desc, psum_opt_deposit_desc, psum_readback, psum_opt_poisson_body_desc,
+              psum_opt_drift_desc, psum_opt_deposit_desc, psum_particles_export, psum_opt_poisson_body_desc,
               psum_opt_poisson_conductor_body_desc, psum_opt_poisson_dielectric_body_desc, psum_opt_poisson_desc,
               psum_field_shape)
 
-CONSTANTS = ("PSUM_OK", "PSUM_ERR_ARG", "PSUM_ERR_NOT_FOUND", "PSUM_ERR_EXISTS", "PSUM_ERR_UNSUPPORTED", "PSUM_ERR_BACKEND",
-             "PSUM_ERR_OVERFLOW", "PSUM_ERR_IO", "PSUM_ERR_CONFLICT_TYPE", "PSUM_ERR_CONFLICT_VALUE",
-             "PSUM_ERROR_MESSAGE_MAX",
-             "PSUM_SCALAR_DOUBLE", "PSUM_SCALAR_FLOAT", "PSUM_SCALAR_INT", "PSUM_SCALAR_INT64", "PSUM_SCALAR_UINT64",
-             "PSUM_SCALAR_UINT32", "PSUM_SCALAR_INT16", "PSUM_SCALAR_UINT16", "PSUM_SCALAR_INT8", "PSUM_SCALAR_UINT8",
-             "PSUM_SCALAR_BOOL", "PSUM_SCALAR_CHAR",
-             "PSUM_E_GRADIENT_CARTESIAN", "PSUM_E_GRADIENT_AXISYM", "PSUM_E_DIRECT_CARTESIAN", "PSUM_E_DIRECT_AXISYM",
-             "PSUM_B_CARTESIAN", "PSUM_B_AXISYM",
-             "PSUM_POISSON_1D", "PSUM_POISSON_2D_CARTESIAN", "PSUM_POISSON_2D_AXISYMMETRIC", "PSUM_POISSON_3D",
-             "PSUM_BC_PERIODIC", "PSUM_BC_DIRICHLET", "PSUM_BC_ROBIN", "PSUM_BC_NEUMANN",
-             "PSUM_GEOMETRY_CARTESIAN", "PSUM_GEOMETRY_AXISYMMETRIC",
-             "PSUM_BODY_SLICE", "PSUM_BODY_PROJECT")
+CONSTANTS = (              "PSUM_OK", "PSUM_ERR_ARG", "PSUM_ERR_NOT_FOUND", "PSUM_ERR_EXISTS", "PSUM_ERR_UNSUPPORTED",
+              "PSUM_ERR_BACKEND", "PSUM_ERR_OVERFLOW", "PSUM_ERR_IO", "PSUM_ERR_CONFLICT_TYPE",
+              "PSUM_ERR_CONFLICT_VALUE", "PSUM_ERROR_MESSAGE_MAX", "PSUM_SCALAR_DOUBLE", "PSUM_SCALAR_FLOAT",
+              "PSUM_SCALAR_INT", "PSUM_SCALAR_INT64", "PSUM_SCALAR_UINT64", "PSUM_SCALAR_UINT32",
+              "PSUM_SCALAR_INT16", "PSUM_SCALAR_UINT16", "PSUM_SCALAR_INT8", "PSUM_SCALAR_UINT8", "PSUM_SCALAR_BOOL",
+              "PSUM_SCALAR_CHAR", "PSUM_E_GRADIENT_CARTESIAN", "PSUM_E_GRADIENT_AXISYM", "PSUM_E_DIRECT_CARTESIAN",
+              "PSUM_E_DIRECT_AXISYM", "PSUM_B_CARTESIAN", "PSUM_B_AXISYM", "PSUM_POISSON_1D",
+              "PSUM_POISSON_2D_CARTESIAN", "PSUM_POISSON_2D_AXISYMMETRIC", "PSUM_POISSON_3D", "PSUM_BC_PERIODIC",
+              "PSUM_BC_DIRICHLET", "PSUM_BC_ROBIN", "PSUM_BC_NEUMANN", "PSUM_GEOMETRY_CARTESIAN",
+              "PSUM_GEOMETRY_AXISYMMETRIC", "PSUM_BOUNDARY_FULL_VOLUME", "PSUM_BOUNDARY_HALF_VOLUME", "PSUM_BODY_SLICE",
+              "PSUM_REDUCE_SUM", "PSUM_REDUCE_MAX", "PSUM_REDUCE_MIN", "PSUM_BODY_PROJECT", "PSUM_STRATEGY_AXISYMMETRIC",
+              "PSUM_STRATEGY_DIRECT", "PSUM_E_ORDER", "PSUM_B_ORDER", "PSUM_DIM_MASK", "PSUM_AUTO_WRAP",
+              "PSUM_ENABLE_FLOAT_FIELDS", "PSUM_BIND_MASS", "PSUM_BIND_CHARGE", "PSUM_BIND_WEIGHT", "PSUM_BIND_SEED")
 
 # ---- the ports: name -> (what it returns, what it takes) -----------------------------
 _E, _i, _d, _n, _s = psum_engine_t, c.c_int, c.c_double, c.c_size_t, text
 _pi, _pd, _pn = P(c.c_int), P(c.c_double), P(c.c_size_t)
+# an object as the ports that address one take it: its descriptor
+_C, _G, _F, _S, _V = (P(t) for t in (psum_obj_scalar_desc, psum_obj_grid_desc, psum_obj_field_desc, psum_obj_species_desc,
+                                 psum_obj_particle_vector_desc))
 
 SIGNATURES = {
-    "psum_engine_create": (_E, ()),
+    "psum_engine_create": (_E, ()),          # NULL when no engine can be made
     "psum_engine_destroy": (_i, (_E,)),
     "psum_engine_universe_info": (_i, (_E, P(psum_universe_info))),
+    "psum_engine_queue_info": (_i, (_E, P(psum_queue_info))),
     "psum_engine_last_error": (_i, (_E, P(psum_error))),
     "psum_engine_last_error_take": (_i, (_E, P(psum_failure))),
     "psum_engine_last_error_release": (_i, (_E, P(psum_failure))),
-    "psum_engine_queue_info": (_i, (_E, P(psum_queue_info))),
 
-    "psum_engine_grid_create": (_i, (_E, P(psum_obj_grid_desc))),
-    "psum_engine_grid_desc_get": (_i, (_E, _s, P(psum_obj_grid_desc))),
+    # ---- grids
+    "psum_engine_grid_create": (_i, (_E, _G)),
+    "psum_engine_grid_desc_get": (_i, (_E, _s, _G)),
 
-    "psum_engine_field_create": (_i, (_E, P(psum_obj_field_desc), _s)),
-    "psum_engine_field_create_on_grid": (_i, (_E, _s, _s, _i, _i, _i, P(psum_obj_field_desc))),
-    "psum_engine_field_desc_get": (_i, (_E, _s, P(psum_obj_field_desc))),
-    "psum_engine_field_shape": (_i, (_E, _s, P(psum_field_shape))),
-    "psum_engine_host_field_shape": (_i, (_E, _s, P(psum_field_shape))),
-    "psum_engine_field_fill": (_i, (_E, _s, _d)),
-    "psum_engine_host_field_fill": (_i, (_E, _s, _d)),
-    "psum_engine_field_add": (_i, (_E, _s, _d)),
-    "psum_engine_host_field_add": (_i, (_E, _s, _d)),
-    "psum_engine_field_add_field": (_i, (_E, _s, _s)),
-    "psum_engine_host_field_add_field": (_i, (_E, _s, _s)),
-    "psum_engine_field_copy": (_i, (_E, _s, _s)),
-    "psum_engine_host_field_copy": (_i, (_E, _s, _s)),
-    "psum_engine_field_set_zero": (_i, (_E, _s)),
-    "psum_engine_host_field_set_zero": (_i, (_E, _s)),
-    "psum_engine_field_get_node": (_i, (_E, _s, _pi, _pd)),
-    "psum_engine_host_field_get_node": (_i, (_E, _s, _pi, _pd)),
-    "psum_engine_field_save_mas": (_i, (_E, _s, _s)),
-    "psum_engine_host_field_save_mas": (_i, (_E, _s, _s)),
-    "psum_engine_species_save_mas": (_i, (_E, _s, _s)),
+    # ---- fields: device and host, told by the descriptor
+    "psum_engine_field_create": (_i, (_E, _F, _G)),
+    "psum_engine_field_desc_get": (_i, (_E, _s, _F)),
+    "psum_engine_field_fill": (_i, (_E, _F, _d)),
+    "psum_engine_field_set_zero": (_i, (_E, _F)),
+    "psum_engine_field_add": (_i, (_E, _F, _d)),
+    "psum_engine_field_add_field": (_i, (_E, _F, _F)),
+    "psum_engine_field_copy": (_i, (_E, _F, _F)),
+    "psum_engine_field_get_node": (_i, (_E, _F, _pi, _pd)),
+    "psum_engine_field_shape": (_i, (_E, _F, P(psum_field_shape))),
+    "psum_engine_deposit_to_density": (_i, (_E, _F, _i, _i, _d)),   # the geometry, the boundary measure, the scale
+    "psum_engine_field_save_mas": (_i, (_E, _F, _s)),
+    "psum_engine_field_get_block": (_i, (_E, _F, _pd)),
+    "psum_engine_field_set_block": (_i, (_E, _F, _pd)),
+    "psum_engine_field_fill_vector": (_i, (_E, _F, _pd)),
+    "psum_engine_field_reduce": (_i, (_E, _F, _i, _pd)),
+    "psum_engine_field_integral": (_i, (_E, _F, _i, _i, _pd)),
+    "psum_engine_field_load_mas": (_i, (_E, _F, _s)),
+    "psum_engine_field_plot": (_i, (_E, _F, _s, _s, _d)),
 
-    "psum_engine_particles_create": (_i, (_E, P(psum_obj_species_desc))),
-    "psum_engine_species_desc_get": (_i, (_E, _s, P(psum_obj_species_desc))),
-    "psum_engine_particles_append": (_i, (_E, _s, _pd, _pd)),
-    "psum_engine_particles_append_n": (_i, (_E, _s, _n, _pd, _pd)),
-    "psum_engine_particles_append_deposit": (_i, (_E, _s, _n, _pd, _pd, _s, _i, _d, _pn)),
-    "psum_engine_particles_count": (_i, (_E, _s, _pn)),
-    "psum_engine_particles_compress": (_i, (_E, _s)),
-    "psum_engine_particles_size": (_i, (_E, _s, _pn, _pi)),
-    "psum_engine_particles_get": (_i, (_E, _s, _n, _pd, _pd)),
-    "psum_engine_particles_get_all": (_i, (_E, _s, _pd, _pd)),
-    "psum_engine_leave_buffer_get": (_i, (_E, _s, P(psum_readback))),
+    # ---- species
+    "psum_engine_particles_create": (_i, (_E, _S)),
+    "psum_engine_species_desc_get": (_i, (_E, _s, _S)),
+    "psum_engine_particles_append": (_i, (_E, _S, _pd, _pd)),
+    "psum_engine_particles_append_n": (_i, (_E, _S, _n, _pd, _pd)),
+    "psum_engine_particles_append_deposit": (_i, (_E, _S, _n, _pd, _pd, _F, _i, _d, _pn)),
+    "psum_engine_particles_count": (_i, (_E, _S, _pn)),
+    "psum_engine_particles_size": (_i, (_E, _S, _pn, _pi)),
+    "psum_engine_particles_compress": (_i, (_E, _S)),
+    "psum_engine_particles_get": (_i, (_E, _S, _n, _pd, _pd)),
+    "psum_engine_particles_get_all": (_i, (_E, _S, P(psum_particles_export))),
+    "psum_engine_leave_buffer_get": (_i, (_E, _S, P(psum_particles_export))),
+    "psum_engine_species_save_mas": (_i, (_E, _S, _s)),
+    "psum_engine_species_load_mas": (_i, (_E, _S, _s)),
 
-    "psum_engine_particle_vector_create": (_i, (_E, P(psum_obj_particle_vector_desc))),
-    "psum_engine_particle_vector_desc_get": (_i, (_E, _s, P(psum_obj_particle_vector_desc))),
-    "psum_engine_particle_vector_count": (_i, (_E, _s, _pn)),
-    "psum_engine_species_insert": (_i, (_E, _s, P(psum_obj_particle_vector_desc))),
-    "psum_engine_particle_vector_load_mas": (_i, (_E, _s, _s)),
-    "psum_engine_particle_vector_save_mas": (_i, (_E, _s, _s)),
-    "psum_engine_particle_mas_prototype": (_i, (_E, _i, _s)),
-    "psum_engine_particle_vector_mas_prototype": (_i, (_E, _i, _s)),
+    # ---- scalars
+    "psum_engine_scalar_create": (_i, (_E, _C)),
+    "psum_engine_scalar_desc_get": (_i, (_E, _s, _C)),
+    "psum_engine_scalar_get_int": (_i, (_E, _C, _pi)),
+    "psum_engine_scalar_get_double": (_i, (_E, _C, _pd)),
+    "psum_engine_scalar_set_int": (_i, (_E, _C, _i)),
+    "psum_engine_scalar_set_double": (_i, (_E, _C, _d)),
+    "psum_engine_scalar_get": (_i, (_E, _C, P(psum_scalar_value))),
+    "psum_engine_scalar_set": (_i, (_E, _C, P(psum_scalar_value))),
 
-    "psum_engine_scalar_create": (_i, (_E, P(psum_obj_scalar_desc))),
-    "psum_engine_scalar_desc_get": (_i, (_E, _s, P(psum_obj_scalar_desc))),
-    "psum_engine_scalar_get_int": (_i, (_E, _s, _pi)),
-    "psum_engine_scalar_get_double": (_i, (_E, _s, _pd)),
-    "psum_engine_scalar_set_int": (_i, (_E, _s, _i)),
-    "psum_engine_scalar_set_double": (_i, (_E, _s, _d)),
-    "psum_engine_scalar_get": (_i, (_E, _s, P(psum_scalar_value))),
-    "psum_engine_scalar_set": (_i, (_E, _s, P(psum_scalar_value))),
+    # ---- particle vectors
+    "psum_engine_particle_vector_create": (_i, (_E, _V)),
+    "psum_engine_particle_vector_desc_get": (_i, (_E, _s, _V)),
+    "psum_engine_particle_vector_count": (_i, (_E, _V, _pn)),
+    "psum_engine_particle_vector_get_all": (_i, (_E, _V, P(psum_particles_export))),
+    "psum_engine_particle_vector_load_mas": (_i, (_E, _V, _s)),
+    "psum_engine_particle_vector_save_mas": (_i, (_E, _V, _s)),
+    "psum_engine_species_insert": (_i, (_E, _S, _V)),
 
+    # ---- poisson
     "psum_engine_poisson_init": (_i, (_E, P(psum_opt_poisson_desc))),
     "psum_engine_poisson_set_bc_value": (_i, (_E, _i, _i, _d)),
-    "psum_engine_poisson_set_body_value": (_i, (_E, _s, _d)),
-    "psum_engine_poisson_solve_d": (_i, (_E, _i, _s, _s)),
-    "psum_engine_poisson_solve_h": (_i, (_E, _i, _s, _s)),
+    "psum_engine_poisson_set_body_value": (_i, (_E, _C, _d)),
+    "psum_engine_poisson_solve": (_i, (_E, _i, _F, _F)),
 
+    # ---- particle operations: the fields are device fields
     "psum_engine_drift": (_i, (_E, P(psum_opt_drift_desc))),
     "psum_engine_leapfrog": (_i, (_E, P(psum_opt_leapfrog_desc))),
     "psum_engine_boris": (_i, (_E, P(psum_opt_boris_desc))),
     "psum_engine_deposit": (_i, (_E, P(psum_opt_deposit_desc))),
-    "psum_engine_deposit_to_density": (_i, (_E, _s, _i, _d)),
+
+    # ---- an engine as a file, and back; the models of the particle files
+    "psum_engine_save": (_i, (_E, _s)),
+    "psum_engine_restore": (_E, (_s,)),
+    "psum_engine_particle_mas_prototype": (_i, (_E, _i, _s)),
+    "psum_engine_particle_vector_mas_prototype": (_i, (_E, _i, _s)),
 }
 
 # ---- the library -------------------------------------------------------------------
