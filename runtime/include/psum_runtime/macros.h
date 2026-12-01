@@ -30,6 +30,8 @@ enum { PSUM_BC_PERIODIC = 0, PSUM_BC_DIRICHLET = 1, PSUM_BC_ROBIN = 2, PSUM_BC_N
 enum { PSUM_GEOMETRY_CARTESIAN = 0, PSUM_GEOMETRY_AXISYMMETRIC = 1 };
 /* consider the incomplete volume of element on the edge or not  */
 enum { PSUM_BOUNDARY_FULL_VOLUME = 0, PSUM_BOUNDARY_HALF_VOLUME = 1 };
+/* how a field reduce folds its nodes: one number per component */
+enum { PSUM_REDUCE_SUM = 0, PSUM_REDUCE_MAX = 1, PSUM_REDUCE_MIN = 2 };
 
 /* how a 2d cartesian grid reads a body: cut it at z = body_slice_z, or keep every (x, y) whose
  * vertical line meets it */

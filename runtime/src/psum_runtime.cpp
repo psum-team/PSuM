@@ -79,6 +79,36 @@ int psum_engine_field_set_zero(psum_engine_t engine, const psum_obj_field_desc* 
     return PSUM_ENG.checked([&] { return PSUM_ENG.zero_field(field); });
 }
 
+int psum_engine_field_get_block(psum_engine_t engine, const psum_obj_field_desc* field, double* out) {
+    if (!engine) return PSUM_ERR_ARG;
+    if (!out) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("out"); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.field_get_block(field, out); });
+}
+
+int psum_engine_field_set_block(psum_engine_t engine, const psum_obj_field_desc* field, const double* in) {
+    if (!engine) return PSUM_ERR_ARG;
+    if (!in) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("in"); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.field_set_block(field, in); });
+}
+
+int psum_engine_field_fill_vector(psum_engine_t engine, const psum_obj_field_desc* field, const double* values) {
+    if (!engine) return PSUM_ERR_ARG;
+    if (!values) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("values"); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.field_fill_vector(field, values); });
+}
+
+int psum_engine_field_reduce(psum_engine_t engine, const psum_obj_field_desc* field, int op, double* out) {
+    if (!engine) return PSUM_ERR_ARG;
+    if (!out) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("out"); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.field_reduce(field, op, out); });
+}
+
+int psum_engine_field_integral(psum_engine_t engine, const psum_obj_field_desc* field, int geometry, int boundary, double* out) {
+    if (!engine) return PSUM_ERR_ARG;
+    if (!out) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("out"); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.field_integral(field, geometry, boundary, out); });
+}
+
 int psum_engine_deposit_to_density(psum_engine_t engine, const psum_obj_field_desc* field, int geometry, int boundary, double scale) {
     if (!engine) return PSUM_ERR_ARG;
     return PSUM_ENG.checked([&] { return PSUM_ENG.deposit_to_density(field, geometry, boundary, scale); });

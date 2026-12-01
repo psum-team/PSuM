@@ -197,6 +197,8 @@ int psum_engine_grid_create(psum_engine_t engine, psum_obj_grid_desc* grid);
 int psum_engine_field_create(psum_engine_t engine, psum_obj_field_desc* field, const psum_obj_grid_desc* grid);
 
 int psum_engine_field_fill(psum_engine_t engine, const psum_obj_field_desc* field, double value);
+/* every node to the same quantity_size values */
+int psum_engine_field_fill_vector(psum_engine_t engine, const psum_obj_field_desc* field, const double* values);
 
 int psum_engine_particles_create(psum_engine_t engine, psum_obj_species_desc* species);
 
@@ -302,8 +304,18 @@ int psum_engine_field_get_node(psum_engine_t engine, const psum_obj_field_desc* 
 /* zeroes a field */
 int psum_engine_field_set_zero(psum_engine_t engine, const psum_obj_field_desc* field);
 
+/* the field as one block: nodes x quantity_size doubles, the nodes in C order (the last axis fastest),
+ * quantity_size values per node (the content block of a .mas file). The shape is the field's own */
+int psum_engine_field_get_block(psum_engine_t engine, const psum_obj_field_desc* field, double* out);
+int psum_engine_field_set_block(psum_engine_t engine, const psum_obj_field_desc* field, const double* in);
+
+/* per component into out (quantity_size values): op is a PSUM_REDUCE_* kind */
+int psum_engine_field_reduce(psum_engine_t engine, const psum_obj_field_desc* field, int op, double* out);
+
 /* deposited charge -> density: v *= scale / cell measure. geometry: PSUM_GEOMETRY_*; boundary: PSUM_BOUNDARY_* */
 int psum_engine_deposit_to_density(psum_engine_t engine, const psum_obj_field_desc* field, int geometry, int boundary, double scale);
+/* volume integral per component, same node volume like psum_engine_deposit_to_density */
+int psum_engine_field_integral(psum_engine_t engine, const psum_obj_field_desc* field, int geometry, int boundary, double* out);
 
 /* same grid dim, same QS: copies with double<->float conversion
  * (either direction; identical scalars also fine) */
