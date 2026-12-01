@@ -1,16 +1,14 @@
-// test_errors: how a call over the C interface of the runtime fails, and what it tells of that --
-// the code each port returns and the words that go with it, the last error, and the failure taken
-// out whole -- beside the descriptor conventions and what the ports do when they succeed. Checked
-// against bin/psumrt.so. A check is a line: said by its number, with what was got and what was
-// wanted. Run by `make check`.
+// test_errors: how a call over the C interface of the runtime fails, and what it tells of that -- the code each
+// port returns and the words that go with it, the last error, the failure taken out whole, and the state a
+// refusal leaves. Checked against bin/psumrt.so. A check is a line: said by its number, with what was got and
+// what was wanted. Run by `make check`. The success paths and the numbers are the cases' and test_push, test_poisson.
+
 #include "psum_runtime/psum_runtime_api.h"
-#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <string>
-#include <vector>
 
 // ---------------- a check is its line: got against want ----------------
 static int fails = 0, checks = 0;
@@ -102,8 +100,7 @@ static void all_ok(int line, std::initializer_list<int> codes) {
 
 int main() {
     psum_engine_t e = psum_engine_create();
-    int iv = -1; double xv = -1.0; size_t count = 0; int dim = 0;
-
+    int iv = -1; double xv = -1.0; size_t count = 0;
     // ---------------- descriptor ports: the family is in the code ----------------
     psum_obj_grid_desc g = grid("g", 2, 0, 1, 17, 33);
     psum_obj_grid_desc g2 = grid("g", 2, 0, 1, 17, 33);
@@ -164,8 +161,6 @@ int main() {
     // ---------------- scalars: the descriptor says a quantity exists; the value has its own ports ----------------
     auto si = scalar("step", PSUM_SCALAR_INT), sd = scalar("dt");
     ALL_OK(psum_engine_scalar_create(e, &si), psum_engine_scalar_create(e, &sd));
-    CHK(psum_engine_scalar_get_int(e, &si, &iv) == PSUM_OK && iv == 0, 1);            // a new scalar starts at 0
-    CHK(psum_engine_scalar_get_double(e, &sd, &xv) == PSUM_OK && xv == 0.0, 1);
     auto si2 = si;
     CHK_MSG(psum_engine_scalar_create(e, &si2), E(EXISTS, SCALAR), "an identical object exists in scalar about step");
     auto si4 = si; si4.kind = PSUM_SCALAR_DOUBLE;
@@ -182,8 +177,6 @@ int main() {
     CHK_MSG(psum_engine_scalar_desc_get(e, "nope", &rd), E(NOT_FOUND, SCALAR), "no such object in scalar about nope");
     CHK(psum_engine_scalar_set_int(e, &si, 42), PSUM_OK);
     CHK(psum_engine_scalar_get_int(e, &si, &iv) == PSUM_OK && iv == 42, 1);
-    CHK(psum_engine_scalar_set_double(e, &sd, 1e-3), PSUM_OK);
-    CHK(psum_engine_scalar_get_double(e, &sd, &xv) == PSUM_OK && xv == 1e-3, 1);
     CHK(psum_engine_scalar_create(e, &si2) == E(EXISTS, SCALAR)                          // create after a set: the value is kept
         && psum_engine_scalar_get_int(e, &si, &iv) == PSUM_OK && iv == 42, 1);
     // the descriptor has to be the scalar's: one of another kind is refused by the family
@@ -192,32 +185,10 @@ int main() {
     // and the value port has to be the scalar's: an int asked of a double
     CHK_MSG(psum_engine_scalar_get_int(e, &sd, &iv), E(CONFLICT_TYPE, SCALAR), "an object with other TYPE invariants exists in scalar about dt");
 
-    // ---------------- scalars of the other kinds: one value, two ports ----------------
-    // each kind with a value only its own type holds exactly
-    const struct { const char* name; int kind; psum_scalar_value value; } kinds[] = {
-        {"f",   PSUM_SCALAR_FLOAT,  {.f32 = 0.25f}},
-        {"i64", PSUM_SCALAR_INT64,  {.i64 = INT64_MIN}},
-        {"u64", PSUM_SCALAR_UINT64, {.u64 = UINT64_MAX}},
-        {"u32", PSUM_SCALAR_UINT32, {.u32 = 4000000000u}},
-        {"i16", PSUM_SCALAR_INT16,  {.i16 = -32768}},
-        {"u16", PSUM_SCALAR_UINT16, {.u16 = 65535}},
-        {"i8",   PSUM_SCALAR_INT8,   {.i8 = -128}},
-        {"u8",   PSUM_SCALAR_UINT8,  {.u8 = 255}},
-        {"b",   PSUM_SCALAR_BOOL,   {.b = 1}},
-        {"c",   PSUM_SCALAR_CHAR,   {.c = 'A'}},
-    };
-    const psum_scalar_value zero{};
-    for (const auto& k : kinds) {
-        auto d = scalar(k.name, k.kind);
-        CHK(psum_engine_scalar_create(e, &d), PSUM_OK);
-        psum_scalar_value got = zero; got.i64 = 1;                  // something to be overwritten
-        CHK(psum_engine_scalar_get(e, &d, &got) == PSUM_OK && memcmp(&got, &zero, sizeof got) == 0, 1);
-        CHK(psum_engine_scalar_set(e, &d, &k.value), PSUM_OK);
-        CHK(psum_engine_scalar_get(e, &d, &got) == PSUM_OK && memcmp(&got, &k.value, sizeof got) == 0, 1);
-        CHK(psum_engine_scalar_desc_get(e, k.name, &rd) == PSUM_OK && rd.kind == k.kind, 1);
-    }
-    psum_scalar_value got{}, value{};
+    // ---------------- scalars of other kinds: the descriptor and the value port have to be the scalar's ----------------
     auto ff = scalar("f", PSUM_SCALAR_FLOAT), cc = scalar("c", PSUM_SCALAR_CHAR);
+    ALL_OK(psum_engine_scalar_create(e, &ff), psum_engine_scalar_create(e, &cc));
+    psum_scalar_value got{}, value{};
     CHK_MSG(psum_engine_scalar_get_int(e, &ff, &iv), E(CONFLICT_TYPE, SCALAR), "an object with other TYPE invariants exists in scalar about f");
     CHK_MSG(psum_engine_scalar_get_double(e, &cc, &xv), E(CONFLICT_TYPE, SCALAR), "an object with other TYPE invariants exists in scalar about c");
     auto no_scalar = scalar("nope");
@@ -237,8 +208,6 @@ int main() {
     CHK_MSG(psum_engine_scalar_set_int(e, &typo, 1), E(NOT_FOUND, SCALAR), "no such object in scalar about typo");
     CHK(psum_engine_scalar_desc_get(e, "typo", &rd), E(NOT_FOUND, SCALAR));
     CHK(psum_engine_scalar_get_double(e, &no_scalar, &xv), E(NOT_FOUND, SCALAR));
-    auto se = scalar("e", PSUM_SCALAR_INT);
-    CHK(psum_engine_scalar_create(e, &se), PSUM_OK);           // the name of the field and the species: another family
     auto sn = psum_obj_scalar_desc{};
     CHK(psum_engine_scalar_create(e, &sn), PSUM_ERR_ARG);
     CHK(psum_engine_scalar_create(e, nullptr), PSUM_ERR_ARG);
@@ -289,11 +258,10 @@ int main() {
     CHK(psum_engine_last_error(e, nullptr), PSUM_ERR_ARG);
     CHK(psum_engine_last_error(nullptr, &err), PSUM_ERR_ARG);
 
-    // ---------------- successes through nested dispatch, on both sides ----------------
+    // ---------------- a success does not erase the last failure ----------------
     auto c = field("c"), h0 = field("h0", false);
-    ALL_OK(psum_engine_field_create(e, &c, &g), psum_engine_field_copy(e, &c, &f));
-    // one port for the two sides: host to device, device to host, host to host
-    ALL_OK(psum_engine_field_create(e, &h0, &g), psum_engine_field_copy(e, &c, &h0), psum_engine_field_copy(e, &h0, &f), psum_engine_field_copy(e, &h0, &c));
+    CHK(psum_engine_field_create(e, &c, &g), PSUM_OK);
+    CHK(psum_engine_field_create(e, &h0, &g), PSUM_OK);
     auto gone = field("gone");
     CHK_MSG(psum_engine_field_copy(e, &c, &gone), E(NOT_FOUND, FIELD), "no such object in field about gone");
     CHK_MSG(psum_engine_field_copy(e, &gone, &c), E(NOT_FOUND, FIELD), "no such object in field about gone");
@@ -303,111 +271,105 @@ int main() {
     CHK(psum_engine_field_fill(e, nullptr, 1.0), PSUM_ERR_ARG);
     le(e); CHKS(err.message, "a pointer argument that must not be null is: field");             // the new failure, not the old one
 
-    // ---------------- the rest of the ports, on their success paths ----------------
-    // the name in a descriptor handed back is the caller's own string, as the header says: it has to
-    // live as long as the descriptor is passed back
-    char asked[] = "g";
-    CHK(psum_engine_grid_desc_get(e, asked, &q) == PSUM_OK && q.name == asked, 1);
-    CHK(q.dim == 2 && q.node_count[1] == 33 && q.upper[1] == 1.0, 1);
-    psum_obj_field_desc fo{};
-    CHK(psum_engine_field_desc_get(e, "e", &fo), PSUM_OK);
-    CHK(fo.dim == 2 && fo.on_device == 1 && fo.quantity_size == 1, 1);
-    psum_obj_species_desc rs{};
-    CHK(psum_engine_species_desc_get(e, "e", &rs), PSUM_OK);
-    CHK(rs.dim == 2 && rs.has_global_mass == 1 && rs.global_mass == 1.0, 1);
+    // ---------------- the objects the refusals below work on ----------------
     const double pos[2] = {0.25, 0.5}, vel[2] = {1.0, -1.0};
     CHK(psum_engine_particles_append(e, &s, pos, vel), PSUM_OK);
     const double pos3[4] = {0.1, 0.2, 0.3, 0.4}, vel3[4] = {0.0, 0.0, 0.0, 0.0};
     CHK(psum_engine_particles_append_n(e, &s, 2, pos3, vel3), PSUM_OK);
-    CHK(psum_engine_particles_size(e, &s, &count, &dim), PSUM_OK);
-    CHK((int)count == 3 && dim == 2, 1);
-    CHK(psum_engine_particles_count(e, &s, &count) == PSUM_OK && count == 3, 1);
     double gp[2], gv[2];
-    CHK(psum_engine_particles_get(e, &s, 1, gp, gv), PSUM_OK);
-    CHK(gp[0] == 0.1 && gp[1] == 0.2, 1);
-    double allp[6], allv[6];
-    CHK(psum_engine_particles_get_all(e, &s, allp, allv), PSUM_OK);
-    CHK(allp[0] == 0.25 && allp[2] == 0.1 && allp[4] == 0.3, 1);
-    CHK(psum_engine_particles_compress(e, &s), PSUM_OK);
-    psum_readback rb{};
+    psum_particles_export rb{};
     CHK(psum_engine_leave_buffer_get(e, &s, &rb), E(NOT_FOUND, SPECIES));            // nothing has left the species
-    psum_field_shape sh{};
-    CHK(psum_engine_field_shape(e, &f, &sh), PSUM_OK);
-    CHK(sh.dim == 2 && sh.node_counts[0] == 18 && sh.node_counts[1] == 34 && sh.quantity_size == 1, 1);
-    CHK(psum_engine_field_add(e, &c, 2.5), PSUM_OK);
     const int node[2] = {3, 4}, off_grid[2] = {3, 9999};
     double node_value = 0.0;
     CHK(psum_engine_field_get_node(e, &c, node, &node_value), PSUM_OK);
-    CHK(node_value == 3.5, 1);                                       // filled with 1, then 2.5 added
     CHK(psum_engine_field_get_node(e, &c, off_grid, &node_value), E(ARG, FIELD));
     CHK(psum_engine_field_get_node(e, &c, nullptr, &node_value), PSUM_ERR_ARG);
     CHK(psum_engine_field_get_node(e, &c, node, nullptr), PSUM_ERR_ARG);
-    CHK(psum_engine_field_set_zero(e, &c), PSUM_OK);
-    CHK(psum_engine_field_add_field(e, &c, &f), PSUM_OK);
-    // a host field through the same ports
-    ALL_OK(psum_engine_field_fill(e, &h0, 0.5), psum_engine_field_add(e, &h0, 0.5));
-    ALL_OK(psum_engine_field_get_node(e, &h0, node, &node_value)); CHK(node_value == 1.0, 1);
-    ALL_OK(psum_engine_field_add_field(e, &h0, &c), psum_engine_field_set_zero(e, &h0), psum_engine_field_shape(e, &h0, &sh));
-    CHK(sh.node_counts[0] == 18 && sh.node_counts[1] == 34, 1);
-    // += and = between two fields: the four ways the two sides meet, each by value at the one node
-    {
-        auto h1 = field("h1", false);
-        CHK(psum_engine_field_create(e, &h1, &g), PSUM_OK);
-        auto node_is = [&](const psum_obj_field_desc& d, double want) {
-            double got = 0.0;
-            return psum_engine_field_get_node(e, &d, node, &got) == PSUM_OK && std::fabs(got - want) < 1e-12;
-        };
-        // c += x: a device field fed by a device field, and by a host field; the source is left as it was
-        ALL_OK(psum_engine_field_fill(e, &c, 1.5), psum_engine_field_fill(e, &f, 2.0), psum_engine_field_add_field(e, &c, &f));
-        CHK(node_is(c, 3.5) && node_is(f, 2.0), 1);
-        ALL_OK(psum_engine_field_fill(e, &h0, 0.25), psum_engine_field_add_field(e, &c, &h0));
-        CHK(node_is(c, 3.75) && node_is(h0, 0.25), 1);
-        // h0 += x: a host field fed by a device field, and by a host field
-        ALL_OK(psum_engine_field_fill(e, &h0, 1.0), psum_engine_field_fill(e, &c, 2.0), psum_engine_field_add_field(e, &h0, &c));
-        CHK(node_is(h0, 3.0) && node_is(c, 2.0), 1);
-        ALL_OK(psum_engine_field_fill(e, &h1, 4.0), psum_engine_field_add_field(e, &h0, &h1));
-        CHK(node_is(h0, 7.0) && node_is(h1, 4.0), 1);
-        // dst = src: each of the four ways
-        ALL_OK(psum_engine_field_fill(e, &f, 7.5), psum_engine_field_copy(e, &c, &f));
-        CHK(node_is(c, 7.5), 1);                                   // device from device
-        ALL_OK(psum_engine_field_fill(e, &h1, 8.5), psum_engine_field_copy(e, &c, &h1));
-        CHK(node_is(c, 8.5), 1);                                   // device from host
-        ALL_OK(psum_engine_field_fill(e, &f, 9.5), psum_engine_field_copy(e, &h0, &f));
-        CHK(node_is(h0, 9.5), 1);                                  // host from device
-        ALL_OK(psum_engine_field_fill(e, &h1, 10.5), psum_engine_field_copy(e, &h0, &h1));
-        CHK(node_is(h0, 10.5), 1);                                 // host from host
-        // and a value added on either side reaches the whole field
-        ALL_OK(psum_engine_field_fill(e, &c, 1.0), psum_engine_field_add(e, &c, 0.5), psum_engine_field_fill(e, &h0, 1.0), psum_engine_field_add(e, &h0, 0.5));
-        double worst = 0.0, dc = 0.0, hc = 0.0;
-        for (int i = 0; i < 18; i++) for (int j = 0; j < 34; j++) {
-            const int at[2] = {i, j};
-            if (psum_engine_field_get_node(e, &c, at, &dc) != PSUM_OK || psum_engine_field_get_node(e, &h0, at, &hc) != PSUM_OK) worst = 1e300;
-            worst = std::max(worst, std::fabs(dc - 1.5) + std::fabs(hc - 1.5));
-        }
-        CHK(worst < 1e-12, 1);
-    }
     // two fields that do not share a lattice: the operation itself refuses, each field is named
     auto on_h = field("on_h");
     CHK(psum_engine_field_create(e, &on_h, &h), PSUM_OK);         // 9 x 9 nodes
     forget(e);   // the words read next are this call's alone
     CHK_MSG(psum_engine_field_add_field(e, &c, &on_h), PSUM_ERR_ARG, "invalid argument in field about on_h; + PSUM_ERR_ARG in field about c");
     CHK_MSG(psum_engine_field_copy(e, &on_h, &c), PSUM_ERR_ARG, "invalid argument in field about c; + PSUM_ERR_ARG in field about on_h");
-    CHK(psum_engine_deposit_to_density(e, &c, PSUM_GEOMETRY_CARTESIAN, 1.0), PSUM_OK);
-    psum_universe_info ui{};
-    CHK(psum_engine_universe_info(e, &ui), PSUM_OK);
-    CHK(ui.dim_mask == 8 && ui.enable_float_fields == 0 && ui.pos_scalar == PSUM_SCALAR_DOUBLE, 1);   // this build
-    ALL_OK(psum_engine_field_save_mas(e, &f, "test_api_field.mas"), psum_engine_field_save_mas(e, &h0, "test_api_host.mas"),
-           psum_engine_species_save_mas(e, &s, "test_api_species.mas"));
+    // ---------------- load_mas: what is refused, and the state that leaves ----------------
+    ALL_OK(psum_engine_field_save_mas(e, &f, "test_api_field.mas"), psum_engine_species_save_mas(e, &s, "test_api_species.mas"));
     CHK(psum_engine_field_save_mas(e, &f, nullptr), PSUM_ERR_ARG);
-
+    psum_engine_field_fill(e, &f, 2.5);
+    auto off = field("off");
+    ALL_OK(psum_engine_field_create(e, &off, &h), psum_engine_field_save_mas(e, &off, "test_api_off.mas"));
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_field_load_mas(e, &f, "test_api_off.mas"), PSUM_ERR_IO, "the file 'test_api_off.mas': the file cannot be read; the data of the field 'e' may be damaged");   // written under another name
+    {   // the same name on another engine: the file's grid is a VALUE invariant, and its type must read as the field's
+        psum_engine_t other = psum_engine_create(), host_eng = psum_engine_create();
+        auto g_big = h, g_same = g;                                 // the 8 x 8 grid, and the grid of the file
+        ALL_OK(psum_engine_grid_create(other, &g_big), psum_engine_grid_create(host_eng, &g_same));
+        auto e_big = field("e"), host_e = field("e", false);        // the same name on each: one of another grid, one a host field
+        ALL_OK(psum_engine_field_create(other, &e_big, &g_big), psum_engine_field_create(host_eng, &host_e, &g_same));
+        CHK_MSG_ENG(other, psum_engine_field_load_mas(other, &e_big, "test_api_field.mas"), E(CONFLICT_VALUE, FIELD), "an object with other VALUE invariants exists in field about e");   // the file's grid came with it: not the descriptor's
+        forget(other);
+        CHK_MSG_ENG(other, psum_engine_field_fill(other, &e_big, 1.0), E(CONFLICT_VALUE, FIELD), "an object with other VALUE invariants exists in field about e");   // the descriptor held before is stale now
+        forget(host_eng);
+        CHK_MSG_ENG(host_eng, psum_engine_field_load_mas(host_eng, &host_e, "test_api_field.mas"), PSUM_ERR_IO, "the file 'test_api_field.mas': the file cannot be read; the data of the field 'e' may be damaged");   // a device field's file does not read as a host field's
+        psum_engine_destroy(other); psum_engine_destroy(host_eng);
+    }
+    CHK(psum_engine_field_get_node(e, &f, node, &node_value) == PSUM_OK && node_value == 2.5, 1);   // the refusals changed nothing
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_field_load_mas(e, &f, "/psum_no_such_dir/x.mas"), PSUM_ERR_IO, "the file '/psum_no_such_dir/x.mas': the file cannot be read");
+    CHK_MSG(psum_engine_field_load_mas(e, &f, "test_api_none.mas"), PSUM_ERR_IO, "the file 'test_api_none.mas': the file cannot be read");
+    CHK(!std::filesystem::exists("test_api_none.mas") && !std::filesystem::exists("/psum_no_such_dir"), 1);   // a load that fails makes no file
+    CHK_MSG(psum_engine_field_load_mas(e, &gone, "test_api_field.mas"), E(NOT_FOUND, FIELD), "no such object in field about gone");
+    auto unseen = field("unseen");                                                           // a load never makes the object: the name is free afterwards
+    CHK_MSG(psum_engine_field_load_mas(e, &unseen, "test_api_field.mas"), E(NOT_FOUND, FIELD), "no such object in field about unseen");
+    CHK(psum_engine_field_create(e, &unseen, &g), PSUM_OK);
+    CHK(psum_engine_field_load_mas(e, &f, nullptr), PSUM_ERR_ARG);
+    CHK(psum_engine_field_load_mas(e, nullptr, "test_api_field.mas"), PSUM_ERR_ARG);
+    auto s_other = species("other", 2, 2.0), s_1d = species("onedee", 1);
+    ALL_OK(psum_engine_particles_create(e, &s_other), psum_engine_particles_create(e, &s_1d));
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_species_load_mas(e, &s_other, "test_api_species.mas"), PSUM_ERR_IO, "the file 'test_api_species.mas': the file cannot be read; the data of the species 'other' may be damaged; + PSUM_ERR_IO in species about other");   // written under another name
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_species_load_mas(e, &s_1d, "test_api_species.mas"), PSUM_ERR_IO, "the file 'test_api_species.mas': the file cannot be read; the data of the species 'onedee' may be damaged; + PSUM_ERR_IO in species about onedee");
+    {   // the same name on another engine, with other constants
+        psum_engine_t other = psum_engine_create();
+        auto e_heavy = species("e", 2, 2.0); CHK(psum_engine_particles_create(other, &e_heavy), PSUM_OK);
+        forget(other);
+        size_t heavy_n = 0;
+        CHK_MSG_ENG(other, psum_engine_species_load_mas(other, &e_heavy, "test_api_species.mas"), E(CONFLICT_VALUE, SPECIES), "an object with other VALUE invariants exists in species about e");   // the file's constants came with it: not the descriptor's
+        forget(other);
+        CHK_MSG_ENG(other, psum_engine_particles_count(other, &e_heavy, &heavy_n), E(CONFLICT_VALUE, SPECIES), "an object with other VALUE invariants exists in species about e");   // the descriptor held before is stale now
+        psum_engine_destroy(other);
+    }
+    CHK_MSG(psum_engine_species_load_mas(e, &s, "/psum_no_such_dir/x.mas"), PSUM_ERR_IO, "the file '/psum_no_such_dir/x.mas': the file cannot be read; + PSUM_ERR_IO in species about e");
+    auto nobody = species("nobody", 2);                                                      // a load never makes the species: the name is free afterwards
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_species_load_mas(e, &nobody, "test_api_species.mas"), E(NOT_FOUND, SPECIES), "no such object in species about nobody");
+    CHK(psum_engine_particles_create(e, &nobody), PSUM_OK);
+    CHK(psum_engine_species_load_mas(e, &s, nullptr), PSUM_ERR_ARG);
+    CHK(psum_engine_species_load_mas(e, nullptr, "test_api_species.mas"), PSUM_ERR_ARG);
+    {   // the same name on another engine, but a 1d species: the stored dim is checked by the load itself, before anything is touched
+        psum_engine_t other = psum_engine_create();
+        auto e_1d = species("e", 1); CHK(psum_engine_particles_create(other, &e_1d), PSUM_OK);
+        psum_engine_particles_append(other, &e_1d, pos, vel);
+        forget(other);
+        CHK_MSG_ENG(other, psum_engine_species_load_mas(other, &e_1d, "test_api_species.mas"), PSUM_ERR_IO,
+                    "the file 'test_api_species.mas': the file cannot be read; the data of the species 'e' may be damaged; + PSUM_ERR_IO in species about e");
+        CHK(psum_engine_particles_count(other, &e_1d, &count) == PSUM_OK && count == 1, 1);   // refused before the species was touched
+        psum_engine_destroy(other);
+    }
+    // ---------------- field_plot: the refusals ----------------
+    CHK_MSG(psum_engine_field_plot(e, &f, "/psum_no_such_dir/x.plt", nullptr, 0.0), PSUM_ERR_IO, "the file '/psum_no_such_dir/x.plt': the file cannot be written");
+    CHK_MSG(psum_engine_field_plot(e, &gone, "test_api_none.plt", nullptr, 0.0), E(NOT_FOUND, FIELD), "no such object in field about gone");
+    CHK(psum_engine_field_plot(e, &f, nullptr, nullptr, 0.0), PSUM_ERR_ARG);
+    CHK(psum_engine_field_plot(e, nullptr, "test_api_none.plt", nullptr, 0.0), PSUM_ERR_ARG);
+    CHK(!std::filesystem::exists("test_api_none.plt"), 1);            // a plot that is refused makes no file
     // ---------------- poisson: backend and device rules, with a conductor body ----------------
     const char* stl = "test_api_cube.stl";
     write_cube_stl(stl);
     auto pg = grid("pg", 2, 0, 10, 16, 16);
     CHK(psum_engine_grid_create(e, &pg), PSUM_OK);
-    auto fdrho = field("drho"), fdphi = field("dphi"), fhrho = field("hrho", false), fhphi = field("hphi", false);
+    auto fdrho = field("drho"), fdphi = field("dphi"), fhphi = field("hphi", false);
     CHK(psum_engine_field_create(e, &fdrho, &pg) == PSUM_OK && psum_engine_field_create(e, &fdphi, &pg) == PSUM_OK, 1);
-    CHK(psum_engine_field_create(e, &fhrho, &pg) == PSUM_OK && psum_engine_field_create(e, &fhphi, &pg) == PSUM_OK, 1);
+    CHK(psum_engine_field_create(e, &fhphi, &pg), PSUM_OK);
     const int periodic[4] = {0, 0, 0, 0};
     const psum_opt_poisson_body_desc body[] = {{stl, 0.0, nullptr}};
     const psum_opt_poisson_conductor_body_desc conductor[] = {{0, "cube", 5.0}};
@@ -415,19 +377,6 @@ int main() {
     pd.solver_kind = PSUM_POISSON_2D_CARTESIAN; pd.bc_kinds = periodic; pd.grid = "pg"; pd.epsilon = 1.0;
     pd.bodies = body; pd.body_count = 1; pd.conductor_bodies = conductor; pd.conductor_body_count = 1;
     CHK(psum_engine_poisson_init(e, &pd), PSUM_OK);                  // the backend NULL is the native one
-    psum_obj_scalar_desc cube{};                                    // the conductor's value is a scalar, with a descriptor of its own
-    CHK(psum_engine_scalar_desc_get(e, "cube", &cube) == PSUM_OK && psum_engine_scalar_get_double(e, &cube, &xv) == PSUM_OK && xv == 5.0, 1);
-    double dv = 0.0, hv = 0.0;
-    auto both = [&](int n, double want) {                            // the device and the host flavor at the one node
-        const int at[2] = {n, n};
-        CHK(psum_engine_field_get_node(e, &fdphi, at, &dv) == PSUM_OK && psum_engine_field_get_node(e, &fhphi, at, &hv) == PSUM_OK
-            && std::fabs(dv - want) < 1e-9 && std::fabs(hv - want) < 1e-9, 1);
-    };
-    CHK(psum_engine_field_fill(e, &fdrho, 0.0) == PSUM_OK
-        && psum_engine_poisson_solve(e, PSUM_POISSON_2D_CARTESIAN, &fdrho, &fdphi) == PSUM_OK, 1);     // no charge, periodic, one conductor at 5 V
-    CHK(psum_engine_field_fill(e, &fhrho, 0.0) == PSUM_OK
-        && psum_engine_poisson_solve(e, PSUM_POISSON_2D_CARTESIAN, &fhrho, &fhphi) == PSUM_OK, 1);
-    both(5, 5.0); both(12, 5.0);                                     // on the cube, and away from it: the whole periodic domain
     // the two sides do not mix, and rho and phi are double scalar fields of one dimension
     forget(e);   // the words read next are this call's alone
     CHK_MSG(psum_engine_poisson_solve(e, PSUM_POISSON_2D_CARTESIAN, &fdrho, &fhphi), PSUM_ERR_ARG, "rho and phi have to be of one dimension and on one side");
@@ -438,21 +387,14 @@ int main() {
     CHK(psum_engine_poisson_solve(e, PSUM_POISSON_2D_CARTESIAN, nullptr, nullptr) == PSUM_ERR_ARG
         && psum_engine_poisson_solve(e, PSUM_POISSON_2D_CARTESIAN, &fdrho, nullptr) == PSUM_ERR_ARG
         && psum_engine_poisson_solve(e, PSUM_POISSON_2D_CARTESIAN, nullptr, &fdphi) == PSUM_ERR_ARG, 1);
-    CHK(psum_engine_poisson_set_body_value(e, &cube, -3.0), PSUM_OK);
-    CHK(psum_engine_scalar_get_double(e, &cube, &xv) == PSUM_OK && xv == -3.0, 1);
-    ALL_OK(psum_engine_poisson_solve(e, PSUM_POISSON_2D_CARTESIAN, &fdrho, &fdphi),
-           psum_engine_poisson_solve(e, PSUM_POISSON_2D_CARTESIAN, &fhrho, &fhphi));     // again, no re-init
-    both(12, -3.0);
     // only a conductor's descriptor sets a conductor: another scalar is said so, whatever its value
     CHK_MSG(psum_engine_poisson_set_body_value(e, &si, 1.0), E(NOT_FOUND, NONE), "'step' is not the name of a conductor body of this engine");
     CHK(psum_engine_poisson_set_body_value(e, nullptr, 1.0), PSUM_ERR_ARG);
-
-    // 1d: NULL and "" are native there too, and the native solver on device fields is right
+    // 1d: the slot takes no body, and a taken slot says EXISTS whatever backend it names
     auto pg1 = grid("pg1", 1, 0, 1, 16);
     CHK(psum_engine_grid_create(e, &pg1), PSUM_OK);
-    auto dr1 = field("drho1"), dp1 = field("dphi1"), hr1 = field("hrho1", false), hp1 = field("hphi1", false);
-    CHK(psum_engine_field_create(e, &dr1, &pg1) == PSUM_OK && psum_engine_field_create(e, &dp1, &pg1) == PSUM_OK
-        && psum_engine_field_create(e, &hr1, &pg1) == PSUM_OK && psum_engine_field_create(e, &hp1, &pg1) == PSUM_OK, 1);
+    auto dr1 = field("drho1");
+    CHK(psum_engine_field_create(e, &dr1, &pg1), PSUM_OK);
     const int dirichlet[2] = {1, 1};
     psum_opt_poisson_desc pd1{};
     pd1.solver_kind = PSUM_POISSON_1D; pd1.bc_kinds = dirichlet; pd1.grid = "pg1"; pd1.epsilon = 1.0;
@@ -464,19 +406,14 @@ int main() {
     CHK(psum_engine_poisson_init(e, &pd1), PSUM_OK);                 // the slot was left free
     pd1.backend = "";
     CHK(psum_engine_poisson_init(e, &pd1), E(EXISTS, NONE));         // taken, whatever backend it names
-    CHK(psum_engine_field_fill(e, &dr1, 1.0) == PSUM_OK && psum_engine_field_fill(e, &hr1, 1.0) == PSUM_OK, 1);
-    ALL_OK(psum_engine_poisson_solve(e, PSUM_POISSON_1D, &dr1, &dp1), psum_engine_poisson_solve(e, PSUM_POISSON_1D, &hr1, &hp1));
-    double worst = 0.0;
-    for (int k = 0; k <= 16; k++) {
-        if (psum_engine_field_get_node(e, &dp1, &k, &dv) != PSUM_OK
-            || psum_engine_field_get_node(e, &hp1, &k, &hv) != PSUM_OK) worst = 1e300;
-        worst = std::max(worst, std::fabs(dv - hv));
-    }
-    CHK(worst < 1e-12, 1);                                           // the two agree node by node
-    const int mid = 8;
-    // the parabola of a uniform charge: phi(1/2) = 1/8
-    CHK(psum_engine_field_get_node(e, &dp1, &mid, &dv) == PSUM_OK && std::fabs(dv - 0.125) < 1e-9, 1);
-
+    // ---------------- deposit_to_density: the two switches are named kinds; the field a scalar one that fits ----------------
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_deposit_to_density(e, &fdrho, 7, PSUM_BOUNDARY_HALF_VOLUME, 1.0), PSUM_ERR_ARG, "geometry has to be a PSUM_GEOMETRY_* kind and boundary a PSUM_BOUNDARY_* kind");
+    CHK_MSG(psum_engine_deposit_to_density(e, &fdrho, PSUM_GEOMETRY_CARTESIAN, 7, 1.0), PSUM_ERR_ARG, "geometry has to be a PSUM_GEOMETRY_* kind and boundary a PSUM_BOUNDARY_* kind");
+    CHK_MSG(psum_engine_deposit_to_density(e, &vec2, PSUM_GEOMETRY_CARTESIAN, PSUM_BOUNDARY_HALF_VOLUME, 1.0), E(ARG, FIELD), "invalid argument in field about V2");   // a vector field holds no density
+    CHK_MSG(psum_engine_deposit_to_density(e, &dr1, PSUM_GEOMETRY_AXISYMMETRIC, PSUM_BOUNDARY_HALF_VOLUME, 1.0), E(ARG, FIELD), "invalid argument in field about drho1");   // the axisymmetric measure needs 2d
+    CHK_MSG(psum_engine_deposit_to_density(e, &gone, PSUM_GEOMETRY_CARTESIAN, PSUM_BOUNDARY_HALF_VOLUME, 1.0), E(NOT_FOUND, FIELD), "no such object in field about gone");
+    CHK(psum_engine_deposit_to_density(e, nullptr, PSUM_GEOMETRY_CARTESIAN, PSUM_BOUNDARY_HALF_VOLUME, 1.0), PSUM_ERR_ARG);
     // a Robin face reads (x - c).n with the center the caller names: that center has to lie behind every
     // Robin face. On the face the coefficient divides by zero; before, init said OK and the first solve
     // aborted the process in an assertion. Asked on a slot that is still free: a slot that is initialized
@@ -497,77 +434,25 @@ int main() {
     CHK(psum_engine_poisson_init(e5, &pr), PSUM_ERR_ARG);
     pr.robin_center = inside;
     CHK(psum_engine_poisson_init(e5, &pr), PSUM_OK);                                     // the center behind every Robin face
-    ALL_OK(psum_engine_field_fill(e5, &r5, 1.0), psum_engine_poisson_solve(e5, PSUM_POISSON_2D_CARTESIAN, &r5, &p5));
-    const int at5[2] = {4, 4};
-    // a finite answer
-    CHK(psum_engine_field_get_node(e5, &p5, at5, &hv) == PSUM_OK && std::fabs(hv) > 1e-300 && std::fabs(hv) < 1e300, 1);
     psum_engine_destroy(e5);
     {
-        // a double the caller made first under a conductor's name is taken as it is: the init
-        // sets its value, and from then on the conductor's potential IS that scalar
-        psum_engine_t e4 = psum_engine_create();
-        auto g4 = grid("g4", 2, 0, 10, 8, 8);
-        auto r4 = field("r4", false), p4 = field("p4", false);
-        auto pre = scalar("pre");
-        CHK(psum_engine_grid_create(e4, &g4) == PSUM_OK && psum_engine_field_create(e4, &r4, &g4) == PSUM_OK
-            && psum_engine_field_create(e4, &p4, &g4) == PSUM_OK && psum_engine_scalar_create(e4, &pre) == PSUM_OK
-            && psum_engine_scalar_set_double(e4, &pre, 7.0) == PSUM_OK, 1);
         const int per[4] = {0, 0, 0, 0};
-        psum_opt_poisson_desc d4{};
-        d4.solver_kind = PSUM_POISSON_2D_CARTESIAN; d4.bc_kinds = per; d4.grid = "g4"; d4.epsilon = 1.0;
-        d4.body_count = 1; d4.conductor_body_count = 1;
-        d4.bodies = body;
-        const psum_opt_poisson_conductor_body_desc given[] = {{0, "pre", 2.0}};
-        d4.conductor_bodies = given;
-        CHK(psum_engine_poisson_init(e4, &d4), PSUM_OK);
-        CHK(psum_engine_scalar_get_double(e4, &pre, &xv) == PSUM_OK && xv == 2.0, 1);   // the descriptor's
-        CHK(psum_engine_field_fill(e4, &r4, 0.0) == PSUM_OK
-            && psum_engine_poisson_solve(e4, PSUM_POISSON_2D_CARTESIAN, &r4, &p4) == PSUM_OK, 1);
-        const int on[2] = {2, 2};
-        CHK(psum_engine_field_get_node(e4, &p4, on, &hv) == PSUM_OK && hv == 2.0, 1);
-        CHK(psum_engine_scalar_set_double(e4, &pre, -3.0), PSUM_OK);
-        CHK(psum_engine_poisson_solve(e4, PSUM_POISSON_2D_CARTESIAN, &r4, &p4), PSUM_OK);
-        CHK(psum_engine_field_get_node(e4, &p4, on, &hv) == PSUM_OK && hv == -3.0, 1);   // the conductor followed: the same object
-        psum_engine_destroy(e4);
-    }
-    {
-        // a conductor given no value (NaN): its double is taken as it is. That is the way an engine
-        // restored from a file is initialized again, with the potentials the file brought back
-        psum_engine_t e7 = psum_engine_create();
-        auto g7 = grid("g7", 2, 0, 10, 8, 8);
-        auto r7 = field("r7", false), p7 = field("p7", false);
-        auto pre7 = scalar("pre");
-        CHK(psum_engine_grid_create(e7, &g7) == PSUM_OK && psum_engine_field_create(e7, &r7, &g7) == PSUM_OK
-            && psum_engine_field_create(e7, &p7, &g7) == PSUM_OK && psum_engine_scalar_create(e7, &pre7) == PSUM_OK
-            && psum_engine_scalar_set_double(e7, &pre7, 7.0) == PSUM_OK, 1);
-        const int per[4] = {0, 0, 0, 0};
-        const psum_opt_poisson_conductor_body_desc kept[] = {{0, "pre", NAN}};
-        psum_opt_poisson_desc d7{};
-        d7.solver_kind = PSUM_POISSON_2D_CARTESIAN; d7.bc_kinds = per; d7.grid = "g7"; d7.epsilon = 1.0;
-        d7.body_count = 1; d7.conductor_body_count = 1; d7.bodies = body; d7.conductor_bodies = kept;
-        CHK(psum_engine_poisson_init(e7, &d7), PSUM_OK);
-        CHK(psum_engine_scalar_get_double(e7, &pre7, &xv) == PSUM_OK && xv == 7.0, 1);   // not touched
-        CHK(psum_engine_field_fill(e7, &r7, 0.0) == PSUM_OK
-            && psum_engine_poisson_solve(e7, PSUM_POISSON_2D_CARTESIAN, &r7, &p7) == PSUM_OK, 1);
-        const int on[2] = {2, 2};
-        CHK(psum_engine_field_get_node(e7, &p7, on, &hv) == PSUM_OK && hv == 7.0, 1);   // and it is what the body is held at
-        psum_engine_destroy(e7);
-        // the same init where no double of that name is there: a conductor cannot be without a potential
+        // a conductor given no value where the engine holds no double of that name: refused, and nothing is made
         psum_engine_t e8 = psum_engine_create();
         auto g8 = grid("g8", 2, 0, 10, 8, 8);
         auto r8 = field("r8", false), p8 = field("p8", false);
         CHK(psum_engine_grid_create(e8, &g8) == PSUM_OK && psum_engine_field_create(e8, &r8, &g8) == PSUM_OK
             && psum_engine_field_create(e8, &p8, &g8) == PSUM_OK, 1);
         const psum_opt_poisson_conductor_body_desc nothing[] = {{0, "void", NAN}};
-        psum_opt_poisson_desc d8 = d7;
-        d8.grid = "g8"; d8.conductor_bodies = nothing;
+        psum_opt_poisson_desc d8{};
+        d8.solver_kind = PSUM_POISSON_2D_CARTESIAN; d8.bc_kinds = per; d8.grid = "g8"; d8.epsilon = 1.0;
+        d8.body_count = 1; d8.conductor_body_count = 1; d8.bodies = body; d8.conductor_bodies = nothing;
         CHK_MSG_ENG(e8, psum_engine_poisson_init(e8, &d8), PSUM_ERR_ARG, "the conductor 'void' is given no value, and the engine holds no double of that name");
         psum_obj_scalar_desc none{};
         CHK(psum_engine_scalar_desc_get(e8, "void", &none), E(NOT_FOUND, SCALAR));     // and nothing was made
         psum_engine_destroy(e8);
     }
     std::remove(stl);
-
     // ---------------- arguments that used to end the process: each is a code now ----------------
     {
         // before: an assertion, a throw the engine did not catch, or a null pointer read; each of
@@ -616,95 +501,91 @@ int main() {
         CHK(psum_engine_poisson_init(e, nullptr), PSUM_ERR_ARG);
         CHK(psum_engine_leapfrog(e, nullptr), PSUM_ERR_ARG);
     }
-
-    // ---------------- particle vectors: the family, its files, and insert ----------------
-    // the route by a particle vector, end to end, on a species of its own. No port writes particles
-    // into a file, so what is loaded here is what the templates and save_mas wrote
+    // ---------------- particle vectors: the refusals ----------------
     auto vs = species("vec", 2);
     CHK(psum_engine_particles_create(e, &vs), PSUM_OK);
     auto v = pvector("inj", 2);
     CHK(psum_engine_particle_vector_create(e, &v), PSUM_OK);
-    CHK(psum_engine_particle_vector_count(e, &v, &count) == PSUM_OK && count == 0, 1);
-    // the templates: the two forms of a particle file, with nothing in them
     CHK(psum_engine_particle_mas_prototype(e, 2, "test_api_t_one.mas"), PSUM_OK);
     CHK(psum_engine_particle_vector_mas_prototype(e, 2, "test_api_t_vec.mas"), PSUM_OK);
     CHK(psum_engine_particle_vector_load_mas(e, &v, "test_api_t_one.mas"), PSUM_OK);           // the one-P template: one particle
-    CHK(psum_engine_particle_vector_count(e, &v, &count) == PSUM_OK && count == 1, 1);
-    CHK(psum_engine_species_insert(e, &vs, &v), PSUM_OK);
-    CHK(psum_engine_particles_count(e, &vs, &count) == PSUM_OK && count == 1, 1);
-    CHK(psum_engine_particles_get(e, &vs, 0, gp, gv) == PSUM_OK && gp[0] == 0.0 && gp[1] == 0.0
-        && gv[0] == 0.0 && gv[1] == 0.0, 1);                                                   // the template's particle: at the origin, at rest
-    CHK(psum_engine_particle_vector_load_mas(e, &v, "test_api_t_vec.mas") == PSUM_OK
-        && psum_engine_particle_vector_count(e, &v, &count) == PSUM_OK && count == 0, 1);   // the vector<P> template: no particles, and they replace what was there
-    CHK(psum_engine_particle_vector_load_mas(e, &v, "test_api_t_one.mas"), PSUM_OK);
-    CHK(psum_engine_species_insert(e, &vs, &v), PSUM_OK);                                   // an insert appends
-    CHK(psum_engine_particles_count(e, &vs, &count) == PSUM_OK && count == 2, 1);
     auto vb = pvector("inj", 2);
     CHK_MSG(psum_engine_particle_vector_create(e, &vb), E(EXISTS, PARTICLE_VECTOR), "an identical object exists in particle_vector about inj");
     vb.dim = 1;
     CHK(psum_engine_particle_vector_create(e, &vb), E(CONFLICT_TYPE, PARTICLE_VECTOR));
     CHK(vb.dim, 2);
     auto vd = psum_obj_particle_vector_desc{};
-    CHK(psum_engine_particle_vector_desc_get(e, "inj", &vd), PSUM_OK);
-    CHK(vd.dim == 2 && strcmp(vd.name, "inj") == 0, 1);
     CHK_MSG(psum_engine_particle_vector_desc_get(e, "nope", &vd), E(NOT_FOUND, PARTICLE_VECTOR), "no such object in particle_vector about nope");
     auto vnope = pvector("nope", 2);
     CHK(psum_engine_particle_vector_count(e, &vnope, &count), E(NOT_FOUND, PARTICLE_VECTOR));
     CHK(psum_engine_particle_vector_create(e, nullptr), PSUM_ERR_ARG);
 
-    // save: the vector as a vector<P> file under its own name, loaded back on another engine
     CHK(psum_engine_particle_vector_save_mas(e, &v, "test_api_vector.mas"), PSUM_OK);
-    psum_engine_t e2 = psum_engine_create();
-    auto vin = pvector("from_file", 2);
-    CHK(psum_engine_particle_vector_create(e2, &vin), PSUM_OK);
-    CHK(psum_engine_particle_vector_load_mas(e2, &vin, "test_api_vector.mas") == PSUM_OK
-        && psum_engine_particle_vector_count(e2, &vin, &count) == PSUM_OK && count == 1, 1);   // the name comes off the block names
-    auto vc = species("copy", 2);
-    CHK(psum_engine_particles_create(e2, &vc), PSUM_OK);
-    CHK(psum_engine_species_insert(e2, &vc, &vin), PSUM_OK);
-    CHK(psum_engine_particles_count(e2, &vc, &count) == PSUM_OK && count == 1, 1);
-    psum_engine_destroy(e2);
-
-    // a particle vector on the device: the same ports, the particles up on the device
     auto devv = pvector("dev", 2);
     devv.on_device = 1;
     CHK(psum_engine_particle_vector_create(e, &devv), PSUM_OK);
-    CHK(devv.on_device == 1 && devv.dim == 2, 1);                                            // the descriptor comes back authentic
-    CHK(psum_engine_particle_vector_count(e, &devv, &count) == PSUM_OK && count == 0, 1);
-    CHK(psum_engine_particle_vector_load_mas(e, &devv, "test_api_t_one.mas"), PSUM_OK);      // read on the host, then moved up
-    CHK(psum_engine_particle_vector_count(e, &devv, &count) == PSUM_OK && count == 1, 1);
-    CHK(psum_engine_particle_vector_save_mas(e, &devv, "test_api_dev.mas"), PSUM_OK);        // written through the host
     auto devv_host = pvector("dev", 2);                                                      // the same name on the host: another type
     CHK(psum_engine_particle_vector_create(e, &devv_host), E(CONFLICT_TYPE, PARTICLE_VECTOR));
     auto dev_sp = species("from_device", 2);
     CHK(psum_engine_particles_create(e, &dev_sp), PSUM_OK);
-    CHK(psum_engine_species_insert(e, &dev_sp, &devv), PSUM_OK);
-    CHK(psum_engine_particles_count(e, &dev_sp, &count) == PSUM_OK && count == 1, 1);
     auto devv_wrong = devv; devv_wrong.on_device = 0;                                        // a descriptor of the other side
     CHK(psum_engine_species_insert(e, &dev_sp, &devv_wrong), E(CONFLICT_TYPE, PARTICLE_VECTOR));
-    {
-        psum_engine_t e6 = psum_engine_create();
-        auto back = pvector("back", 2);
-        CHK(psum_engine_particle_vector_create(e6, &back) == PSUM_OK
-            && psum_engine_particle_vector_load_mas(e6, &back, "test_api_dev.mas") == PSUM_OK
-            && psum_engine_particle_vector_count(e6, &back, &count) == PSUM_OK && count == 1, 1);   // a host vector reads what the device one wrote
-        psum_engine_destroy(e6);
-    }
     CHK(psum_engine_particle_mas_prototype(e, 4, "test_api_t_bad.mas"), PSUM_ERR_ARG);
     CHK(psum_engine_particle_vector_mas_prototype(e, 0, "test_api_t_bad.mas"), PSUM_ERR_ARG);
     CHK(psum_engine_particle_mas_prototype(e, 2, nullptr), PSUM_ERR_ARG);
-
+    // ---------------- psum_particles_export: the refusals ----------------
+    double pdp[2] = {9.0, 9.0}, pdv[2] = {9.0, 9.0};
+    psum_particles_export pf{}; pf.pos = pdp; pf.vel = pdv;
+    double no_mass[2] = {0.0, 0.0};
+    psum_particles_export pm{}; pm.mass = no_mass;
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_particle_vector_get_all(e, &v, &pm), PSUM_ERR_ARG, "this universe's particles carry no mass");   // an array for what the particles do not carry
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_particles_get_all(e, &vs, &pm), PSUM_ERR_ARG, "this universe's particles carry no mass");
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_leave_buffer_get(e, &vs, &pm), PSUM_ERR_ARG, "this universe's particles carry no mass");
+    CHK_MSG(psum_engine_particle_vector_get_all(e, &vnope, &pf), E(NOT_FOUND, PARTICLE_VECTOR), "no such object in particle_vector about nope");
+    CHK(psum_engine_particle_vector_get_all(e, &v, nullptr), PSUM_ERR_ARG);
+    CHK(psum_engine_particle_vector_get_all(e, nullptr, &pf), PSUM_ERR_ARG);
+    CHK_MSG(psum_engine_particles_get_all(e, &snope, &pf), E(NOT_FOUND, SPECIES), "no such object in species about nope");
+    CHK(psum_engine_particles_get_all(e, &vs, nullptr), PSUM_ERR_ARG);
+    CHK(psum_engine_leave_buffer_get(e, &vs, nullptr), PSUM_ERR_ARG);
+    uint32_t no_seed[2] = {};
+    psum_particles_export px_w = {}; px_w.weight = no_mass;
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_particle_vector_get_all(e, &v, &px_w), PSUM_ERR_ARG, "this universe's particles carry no weight");
+    psum_particles_export px_c = {}; px_c.charge = no_mass;
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_particle_vector_get_all(e, &v, &px_c), PSUM_ERR_ARG, "this universe's particles carry no charge");
+    psum_particles_export px_s = {}; px_s.random_seed = no_seed;
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_particle_vector_get_all(e, &v, &px_s), PSUM_ERR_ARG, "this universe's particles carry no random_seed");
+    psum_particles_export pl{};
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_leave_buffer_get(e, &vs, &pl), E(NOT_FOUND, SPECIES), "no such object in species about vec");   // nothing has left it: said about the species, though the way was the particle vector's
     // a file that is not one vector<P>, nor one P, is refused: the vector keeps what it had
     forget(e);   // the words read next are this call's alone
-    CHK(psum_engine_particle_vector_load_mas(e, &v, "test_api_species.mas"), PSUM_ERR_IO);       // a species' file
-    le(e); CHKS(err.message, "the file 'test_api_species.mas': a block of the file is not named <name>.<a property of this particle>"
-                            "; + PSUM_ERR_IO in particle_vector about inj");
+    CHK_MSG(psum_engine_particle_vector_load_mas(e, &v, "test_api_species.mas"), PSUM_ERR_IO, "the file 'test_api_species.mas': the blocks of the file are not under the name 'inj'; + PSUM_ERR_IO in particle_vector about inj");   // a species' file: under another name
     CHK(psum_engine_particle_vector_count(e, &v, &count) == PSUM_OK && count == 1, 1);
     auto one_sp = species("one", 1);
     CHK(psum_engine_particles_create(e, &one_sp), PSUM_OK);
     auto one = pvector("one", 1);
     CHK(psum_engine_particle_vector_create(e, &one), PSUM_OK);
-    CHK(psum_engine_particle_vector_load_mas(e, &one, "test_api_vector.mas"), PSUM_ERR_IO);     // a 2d file into a 1d vector
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_particle_vector_load_mas(e, &one, "test_api_vector.mas"), PSUM_ERR_IO, "the file 'test_api_vector.mas': the blocks of the file are not under the name 'one'; + PSUM_ERR_IO in particle_vector about one");   // another vector's file
+    {   // the file of a vector of the same name but another dimension, on another engine: the library refuses its blocks
+        psum_engine_t two_d = psum_engine_create(), one_d = psum_engine_create();
+        auto vx2 = pvector("vx", 2), vx1 = pvector("vx", 1);
+        ALL_OK(psum_engine_particle_vector_create(two_d, &vx2), psum_engine_particle_vector_load_mas(two_d, &vx2, "test_api_t_one.mas"),
+               psum_engine_particle_vector_save_mas(two_d, &vx2, "test_api_vx.mas"), psum_engine_particle_vector_create(one_d, &vx1));
+        forget(one_d);
+        CHK_MSG_ENG(one_d, psum_engine_particle_vector_load_mas(one_d, &vx1, "test_api_vx.mas"), PSUM_ERR_IO,
+                    "the file 'test_api_vx.mas': the file could not be read as this particle vector; + PSUM_ERR_IO in particle_vector about vx");
+        CHK(psum_engine_particle_vector_count(one_d, &vx1, &count) == PSUM_OK && count == 0, 1);
+        psum_engine_destroy(two_d); psum_engine_destroy(one_d);
+    }
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_particle_vector_load_mas(e, &one, "test_api_t_one.mas"), PSUM_ERR_IO, "the file 'test_api_t_one.mas': a block of the file has another shape than one particle takes; + PSUM_ERR_IO in particle_vector about one");   // the template of another dimension: refused before the library would trip its own assertion
     CHK(psum_engine_particle_vector_count(e, &one, &count) == PSUM_OK && count == 0, 1);
     forget(e);   // the words read next are this call's alone
     CHK(psum_engine_particle_vector_load_mas(e, &one, "test_api_no_such.mas"), PSUM_ERR_IO);
@@ -718,7 +599,7 @@ int main() {
     le(e); CHKS(err.message, "the file '/psum_no_such_dir/x.mas': the file could not be written; + PSUM_ERR_IO in particle_vector about inj");
     CHK(psum_engine_particle_mas_prototype(e, 2, "/psum_no_such_dir/x.mas"), PSUM_ERR_IO);
     CHK(psum_engine_particle_vector_save_mas(e, &vnope, "test_api_x.mas"), E(NOT_FOUND, PARTICLE_VECTOR));
-
+    // ---------------- insert and save: what is refused ----------------
     // insert: what does not fit is refused, and nothing is inserted
     CHK(psum_engine_particles_count(e, &s, &count) == PSUM_OK && count == 3, 1);
     CHK_MSG(psum_engine_species_insert(e, &snope, &v), E(NOT_FOUND, SPECIES), "no such object in species about nope");
@@ -736,15 +617,12 @@ int main() {
     CHK_MSG(psum_engine_field_save_mas(e, &f, "/psum_no_such_dir/x.mas"), PSUM_ERR_IO, "the file '/psum_no_such_dir/x.mas': the file cannot be written");
     CHK(psum_engine_species_save_mas(e, &s, "/psum_no_such_dir/x.mas"), PSUM_ERR_IO);
     CHK(psum_engine_field_save_mas(e, &h0, "/psum_no_such_dir/x.mas"), PSUM_ERR_IO);
-
-    // ---------------- the particle constants: the call, else the species, else the particle ----------------
-    // this build's particles carry no property of their own, so there are two channels here
+    // ---------------- the particle constants: a call that cannot find them ----------------
     const double at_rest[1] = {0.0}, quarter[1] = {0.25};
     auto g1 = grid("g1", 1, 0, 1, 8);
     CHK(psum_engine_grid_create(e, &g1), PSUM_OK);
     auto e1 = field("e1"), rho = field("rho");
     CHK(psum_engine_field_create(e, &e1, &g1), PSUM_OK);
-    CHK(psum_engine_field_fill(e, &e1, 1.0), PSUM_OK);
     CHK(psum_engine_field_create(e, &rho, &g1), PSUM_OK);
     const double nan = std::nan("");
     auto bare = species("bare", 1);
@@ -763,42 +641,16 @@ int main() {
     ion.has_global_charge = 1; ion.global_charge = 2.0; ion.has_global_mass = 1; ion.global_mass = 1.0;
     ion.has_global_weight = 1; ion.global_weight = 5.0;
     ALL_OK(psum_engine_particles_create(e, &ion), psum_engine_particles_append(e, &ion, quarter, at_rest));
-    push.species = "ion";
-    CHK(psum_engine_leapfrog(e, &push), PSUM_OK);                        // q_m = NaN: the species' q/m is used
-    CHK(psum_engine_particles_get(e, &ion, 0, gp, gv) == PSUM_OK && std::fabs(gv[0] - 0.5) < 1e-12, 1);   // v = (q/m) E dt = 2 x 1 x 0.25
-    auto push_given = push; push_given.q_m = 3.0;
-    CHK(psum_engine_leapfrog(e, &push_given), PSUM_OK);                  // q_m given by the call comes first
-    CHK(psum_engine_particles_get(e, &ion, 0, gp, gv) == PSUM_OK && std::fabs(gv[0] - 1.25) < 1e-12, 1);
-    auto rho_sum = [&]() {
-        double sum = 0.0, x = 0.0;
-        for (int i = 0; i < 9; i++) sum += psum_engine_field_get_node(e, &rho, &i, &x) == PSUM_OK ? x : 1e300;
-        return sum;
-    };
     psum_opt_deposit_desc dep{}; dep.species = "ion"; dep.field = "rho"; dep.e_id = 0; dep.weight = nan;
-    CHK(psum_engine_deposit(e, &dep), PSUM_OK);                          // weight = NaN: the species' weight x charge
-    CHK(std::fabs(rho_sum() - 10.0) < 1e-12, 1);
-    CHK(psum_engine_field_set_zero(e, &rho), PSUM_OK);
-    auto dep_given = dep; dep_given.weight = 7.0;
-    CHK(psum_engine_deposit(e, &dep_given), PSUM_OK);
-    CHK(std::fabs(rho_sum() - 7.0) < 1e-12, 1);
     dep.species = "bare";
     forget(e);   // the words read next are this call's alone
     CHK_MSG(psum_engine_deposit(e, &dep), E(ARG, SPECIES), "invalid argument in species about bare; + PSUM_ERR_ARG in field about rho; + PSUM_ERR_ARG in species about bare");   // weight = NaN, the species has none
     psum_opt_drift_desc drift_dep{}; drift_dep.species = "bare"; drift_dep.dt = 0.25; drift_dep.deposit_field = "rho"; drift_dep.deposit_weight = nan;
     CHK(psum_engine_drift(e, &drift_dep), E(ARG, SPECIES));
-    drift_dep.species = "ion";
-    CHK(psum_engine_drift(e, &drift_dep), PSUM_OK);
-    drift_dep.species = "bare"; drift_dep.deposit_field = nullptr;
-    CHK(psum_engine_drift(e, &drift_dep), PSUM_OK);                      // a plain drift needs no weight
     size_t accepted = 99;
     CHK(psum_engine_particles_append_deposit(e, &bare, 1, quarter, at_rest, &rho, 0, nan, &accepted), E(ARG, SPECIES));
     CHK(accepted, 0);
     CHK(psum_engine_particles_count(e, &bare, &count) == PSUM_OK && count == 1, 1);
-    CHK(psum_engine_field_set_zero(e, &rho), PSUM_OK);
-    CHK(psum_engine_particles_append_deposit(e, &ion, 1, quarter, at_rest, &rho, 0, nan, &accepted), PSUM_OK);
-    CHK(accepted, 1);
-    CHK(std::fabs(rho_sum() - 10.0) < 1e-12, 1);                         // only the new one was deposited: 5 x 2
-
     // ---------------- what a push takes: device fields, and a strategy that has an arm for the two ----------------
     auto eh = field("eh", false);
     CHK(psum_engine_field_create(e, &eh, &g1), PSUM_OK);
@@ -877,90 +729,41 @@ int main() {
         CHK(taken.notes == nullptr && taken.lengths == nullptr, 1);
         psum_engine_last_error_release(e, &taken);
     }
-    // the queue the engine works on, in plain values
+    // ---------------- the queue the engine works on: the refusals ----------------
     {
         psum_queue_info qi;
         CHK(psum_engine_queue_info(nullptr, &qi), PSUM_ERR_ARG);
         CHK(psum_engine_queue_info(e, nullptr), PSUM_ERR_ARG);
-        CHK(psum_engine_queue_info(e, &qi), PSUM_OK);
-        CHK(strlen(qi.device) > 0 && strlen(qi.device) < sizeof qi.device, 1);
-        CHK(strlen(qi.vendor) < sizeof qi.vendor && strlen(qi.platform) < sizeof qi.platform, 1);
-        CHK(qi.kind >= 0 && qi.kind <= 3, 1);
-        CHK(qi.in_order == 0 || qi.in_order == 1, 1);
-        printf("queue: %s (%s, %s), kind %d, in_order %d\n", qi.device, qi.vendor, qi.platform, qi.kind, qi.in_order);
     }
-
-    // ---------------- an engine as a file, and back ----------------
+    // ---------------- an engine as a file: what is refused, and what a restored engine is bound to ----------------
     {
         psum_engine_t a = psum_engine_create(), c = psum_engine_create();
         auto ag = grid("g", 2, 0, 10, 8, 8);
         auto ae = field("e"), ah = field("h0", false);
-        ALL_OK(psum_engine_grid_create(a, &ag), psum_engine_field_create(a, &ae, &ag), psum_engine_field_create(a, &ah, &ag),
-               psum_engine_field_fill(a, &ae, 1.5), psum_engine_field_fill(a, &ah, 2.5));
         auto as = species("s", 2);
-        CHK(psum_engine_particles_create(a, &as) == PSUM_OK && psum_engine_particles_append_n(a, &as, 2, pos3, vel3) == PSUM_OK
-            && psum_engine_particles_count(a, &as, &count) == PSUM_OK && count == 2, 1);
-        auto api_ = scalar("pi"), an = scalar("n", PSUM_SCALAR_INT);
-        ALL_OK(psum_engine_scalar_create(a, &api_), psum_engine_scalar_set_double(a, &api_, 3.5),
-               psum_engine_scalar_create(a, &an), psum_engine_scalar_set_int(a, &an, 7));
-        auto apv = pvector("pv", 2), adv = pvector("dv", 2);
-        adv.on_device = 1;
-        ALL_OK(psum_engine_particle_vector_create(a, &apv), psum_engine_particle_vector_load_mas(a, &apv, "test_api_t_one.mas"),
-               psum_engine_particle_vector_create(a, &adv), psum_engine_particle_vector_load_mas(a, &adv, "test_api_t_vec.mas"));
-        // a species with one particle that leaves in the next step. Its departures are the leave
-        // buffer, an object like the others: it is saved with the rest, so that a caller that saves
-        // between the step and the read still gets them from the restored engine
-        auto at_ = species("t", 2);
-        const double leaving[2] = {9.99, 5.0}, outward[2] = {100.0, 0.0};
-        psum_opt_drift_desc step = { .species="t", .dt=0.01, .e_id=PSUM_E_GRADIENT_CARTESIAN, .deposit_field="e", .deposit_weight=0.0 };
-        CHK(psum_engine_particles_create(a, &at_) == PSUM_OK && psum_engine_particles_append(a, &at_, leaving, outward) == PSUM_OK
-            && psum_engine_drift(a, &step) == PSUM_OK, 1);
-        CHK(psum_engine_save(a, "test_api_engine.mas"), PSUM_OK);
+        auto apv = pvector("pv", 2);
+        ALL_OK(psum_engine_grid_create(a, &ag), psum_engine_field_create(a, &ae, &ag), psum_engine_field_create(a, &ah, &ag),
+               psum_engine_particles_create(a, &as), psum_engine_particle_vector_create(a, &apv), psum_engine_save(a, "test_api_engine.mas"));
         forget(a);
         CHK(psum_engine_save(a, "/psum_no_such_dir/x.mas"), PSUM_ERR_IO);
         le(a); CHKS(err.message, "the file '/psum_no_such_dir/x.mas': the engine could not be saved: Error: invalid file path.");
-
-        // an engine made from the file, the other way than psum_engine_create: every object is back, and its descriptor is got by name
         psum_engine_t b = psum_engine_restore("test_api_engine.mas");
         CHK(b != NULL, 1);
-        psum_obj_grid_desc bg = {};
-        CHK(psum_engine_grid_desc_get(b, "g", &bg) == PSUM_OK && bg.dim == 2 && bg.node_count[1] == 8 && bg.upper[1] == 10.0, 1);
-        auto be = field("e"), bh = field("h0", false);
-        auto bs = species("s", 2), bt = species("t", 2);
-        auto bpi = scalar("pi"), bn = scalar("n", PSUM_SCALAR_INT);
-        auto bpv = pvector("pv", 2), bdv = pvector("dv", 2);
-        ALL_OK(psum_engine_field_desc_get(b, "e", &be), psum_engine_field_desc_get(b, "h0", &bh), psum_engine_species_desc_get(b, "s", &bs),
-               psum_engine_species_desc_get(b, "t", &bt), psum_engine_scalar_desc_get(b, "pi", &bpi), psum_engine_scalar_desc_get(b, "n", &bn),
-               psum_engine_particle_vector_desc_get(b, "pv", &bpv), psum_engine_particle_vector_desc_get(b, "dv", &bdv));
-        CHK(be.on_device == 1 && be.node_counts[0] == 9, 1);
-        CHK(bdv.on_device == 1, 1);
-        const int at[2] = {3, 4};
-        CHK(psum_engine_field_get_node(b, &be, at, &dv) == PSUM_OK && dv == 1.5, 1);
-        CHK(psum_engine_field_get_node(b, &bh, at, &hv) == PSUM_OK && hv == 2.5, 1);
-        CHK(psum_engine_particles_count(b, &bs, &count) == PSUM_OK && count == 2, 1);
-        CHK(psum_engine_particles_get(b, &bs, 1, gp, gv) == PSUM_OK && gp[0] == 0.3 && gp[1] == 0.4, 1);        // in the order they came
-        CHK(psum_engine_scalar_get_double(b, &bpi, &xv) == PSUM_OK && xv == 3.5, 1);
-        CHK(psum_engine_scalar_get_int(b, &bn, &iv) == PSUM_OK && iv == 7, 1);
-        CHK(psum_engine_particle_vector_count(b, &bpv, &count) == PSUM_OK && count == 1, 1);
-        CHK(psum_engine_particles_count(b, &bt, &count) == PSUM_OK && count == 0, 1);        // its one particle had left: the count is of the valid ones
-        // the departures of the step before the save: back, and read as they would have been on the engine that saved
-        psum_readback left = {};
-        CHK(psum_engine_leave_buffer_get(b, &bt, &left) == PSUM_OK && left.count == 1 && left.dim == 2, 1);
-        double lp[2], lv[2];
-        psum_readback where = { 0, 0, lp, lv };
-        CHK(psum_engine_leave_buffer_get(b, &bt, &where) == PSUM_OK && std::fabs(lp[0] - 10.99) < 1e-12 && lp[1] == 5.0, 1);   // one step of 100 x 0.01 past the upper bound
-        // and the next gated step drops them, as it would have in a run that never stopped
-        CHK(psum_engine_drift(b, &step) == PSUM_OK && psum_engine_leave_buffer_get(b, &bt, &left) == PSUM_OK && left.count == 0, 1);
+        auto be = field("e");
+        auto bs = species("s", 2);
+        auto bpv = pvector("pv", 2);
+        ALL_OK(psum_engine_field_desc_get(b, "e", &be), psum_engine_species_desc_get(b, "s", &bs), psum_engine_particle_vector_desc_get(b, "pv", &bpv));
         CHK(psum_engine_poisson_solve(b, PSUM_POISSON_2D_CARTESIAN, &be, &be) == PSUM_ERR_ARG, 1);          // a slot is not an object: initialized again
         // bound to the file it was restored from: it saves to another one, not to this one again
         forget(b);
         CHK_MSG_ENG(b, psum_engine_save(b, "test_api_engine.mas"), PSUM_ERR_IO, "the file 'test_api_engine.mas': the engine could not be saved: Error: invalid file path.");
         CHK(psum_engine_save(b, "test_api_engine_again.mas"), PSUM_OK);
-        // the descriptors of the engine that saved are good here too: the same objects, the same invariants
-        CHK(psum_engine_field_get_node(b, &ae, at, &dv) == PSUM_OK && dv == 1.5
-            && psum_engine_particles_count(b, &as, &count) == PSUM_OK && count == 2, 1);
-        // the file makes an engine as many times as it is asked
-        { psum_engine_t again = psum_engine_restore("test_api_engine.mas"); CHK(again != NULL, 1); psum_engine_destroy(again); }
+        // a single object, or a template, is not saved into it either: what is not in memory yet would be cut
+        const char* cut_why = "the file 'test_api_engine.mas': the engine was restored from it, so nothing of it is saved there";
+        forget(b); CHK_MSG_ENG(b, psum_engine_field_save_mas(b, &be, "test_api_engine.mas"), PSUM_ERR_IO, cut_why);
+        forget(b); CHK_MSG_ENG(b, psum_engine_species_save_mas(b, &bs, "test_api_engine.mas"), PSUM_ERR_IO, cut_why);
+        forget(b); CHK_MSG_ENG(b, psum_engine_particle_vector_save_mas(b, &bpv, "test_api_engine.mas"), PSUM_ERR_IO, cut_why);
+        forget(b); CHK_MSG_ENG(b, psum_engine_particle_mas_prototype(b, 2, "test_api_engine.mas"), PSUM_ERR_IO, cut_why);
         // a file that is not there: no engine, and no file made either
         CHK(psum_engine_restore("test_api_no_such.mas") == NULL, 1);
         CHK(!std::filesystem::exists("test_api_no_such.mas"), 1);
@@ -974,63 +777,16 @@ int main() {
         psum_engine_destroy(c); psum_engine_destroy(b); psum_engine_destroy(a);
     }
 
-    // ---------------- a case goes on from where it was saved ----------------
-    // the step after the save is the same on the saved engine and on the restored one, with its
-    // poisson slot made again first: field by field, particle by particle
-    {
-        auto step = [](psum_engine_t en) {             // one step of the case, on either engine
-            psum_obj_field_desc rho{}, phi{};
-            psum_opt_deposit_desc dep = { .species="s", .field="rho", .e_id=PSUM_E_GRADIENT_CARTESIAN, .weight=1.0 };
-            psum_opt_leapfrog_desc lf = { .species="s", .e_field="phi", .e_id=PSUM_E_GRADIENT_CARTESIAN, .dt=0.01, .deposit_field=NULL,
-                                          .q_m=1.0, .deposit_weight=0.0 };
-            return psum_engine_field_desc_get(en, "rho", &rho) == PSUM_OK && psum_engine_field_desc_get(en, "phi", &phi) == PSUM_OK
-                && psum_engine_field_set_zero(en, &rho) == PSUM_OK && psum_engine_deposit(en, &dep) == PSUM_OK
-                && psum_engine_poisson_solve(en, PSUM_POISSON_2D_CARTESIAN, &rho, &phi) == PSUM_OK && psum_engine_leapfrog(en, &lf) == PSUM_OK;
-        };
-        const int bc[4] = {PSUM_BC_DIRICHLET, PSUM_BC_DIRICHLET, PSUM_BC_PERIODIC, PSUM_BC_PERIODIC};
-        auto gg = grid("g", 2, 0, 10, 8, 8);
-        psum_opt_poisson_desc pd = {};                                               // the slot as both engines make it
-        pd.solver_kind = PSUM_POISSON_2D_CARTESIAN; pd.bc_kinds = bc; pd.grid = "g"; pd.backend = "native"; pd.epsilon = 1.0;
-        const double p4[8] = {2.0, 3.0, 5.0, 4.0, 6.0, 7.0, 3.0, 8.0}, v4[8] = {0.5, 0.0, -0.5, 0.25, 0.0, -0.25, 0.75, 0.5};
-        auto make = [&](psum_engine_t en) {
-            auto g = gg;
-            auto rho = field("rho"), phi = field("phi");
-            auto sp = species("s", 2);
-            return psum_engine_grid_create(en, &g) == PSUM_OK && psum_engine_field_create(en, &rho, &g) == PSUM_OK
-                && psum_engine_field_create(en, &phi, &g) == PSUM_OK && psum_engine_particles_create(en, &sp) == PSUM_OK
-                && psum_engine_particles_append_n(en, &sp, 4, p4, v4) == PSUM_OK && psum_engine_poisson_init(en, &pd) == PSUM_OK;
-        };
-        psum_engine_t x = psum_engine_create();
-        CHK(make(x), 1);
-        auto xr = field("rho"), xp = field("phi");
-        auto xs = species("s", 2);
-        ALL_OK(psum_engine_field_desc_get(x, "rho", &xr), psum_engine_field_desc_get(x, "phi", &xp), psum_engine_species_desc_get(x, "s", &xs));
-        CHK(step(x) && step(x) && step(x), 1);
-        CHK(psum_engine_save(x, "test_api_goes_on.mas"), PSUM_OK);
-        CHK(step(x), 1);                                             // what the saved engine does next
-        // the restored engine: from nothing, its poisson slot made again, then the same step
-        psum_engine_t y = psum_engine_restore("test_api_goes_on.mas");
-        CHK(y != NULL && psum_engine_poisson_init(y, &pd) == PSUM_OK, 1);
-        CHK(step(y), 1);
-        double worst = 0.0, hx = 0.0, hv = 0.0;
-        for (int i = 0; i <= 8; i++) for (int j = 0; j <= 8; j++) {
-            const int at[2] = {i, j};
-            double a = 0.0, b = 0.0;
-            if (psum_engine_field_get_node(x, &xp, at, &a) != PSUM_OK || psum_engine_field_get_node(y, &xp, at, &b) != PSUM_OK) worst = 1e300;
-            worst = std::max(worst, std::fabs(a - b));
-        }
-        double xa[8], xb[8], va[8], vb[8];
-        if (psum_engine_particles_get_all(x, &xs, xa, va) != PSUM_OK || psum_engine_particles_get_all(y, &xs, xb, vb) != PSUM_OK) hx = 1e300;
-        for (int k = 0; k < 8; k++) hx = std::max(hx, std::fabs(xa[k] - xb[k])), hv = std::max(hv, std::fabs(va[k] - vb[k]));
-        std::printf("goes on: phi worst |difference| %g, positions %g, velocities %g\n", worst, hx, hv);
-        CHK(worst < 1e-12, 1);                                       // phi after the step: node for node the same
-        CHK(hx < 1e-12 && hv < 1e-12, 1);                            // and every particle where the saved engine has it
-        psum_engine_destroy(y); psum_engine_destroy(x);
-    }
+    // ---------------- the universe as this build is: the export refusals above rest on it ----------------
+    psum_universe_info ui{};
+    CHK(psum_engine_universe_info(nullptr, &ui), PSUM_ERR_ARG);
+    CHK(psum_engine_universe_info(e, nullptr), PSUM_ERR_ARG);
+    CHK(psum_engine_universe_info(e, &ui) == PSUM_OK && ui.particle_has_mass == 0 && ui.particle_has_charge == 0
+        && ui.particle_has_weight == 0 && ui.particle_has_random_seed == 0, 1);   // binds no property beyond position and velocity
 
     psum_engine_destroy(e);
-    for (const char* f : {"test_api_field.mas", "test_api_host.mas", "test_api_species.mas", "test_api_vector.mas",
-                          "test_api_t_one.mas", "test_api_t_vec.mas", "test_api_dev.mas", "test_api_engine.mas", "test_api_engine_again.mas", "test_api_goes_on.mas"})
+    for (const char* f : {"test_api_field.mas", "test_api_species.mas", "test_api_vector.mas", "test_api_t_one.mas", "test_api_t_vec.mas",
+                          "test_api_engine.mas", "test_api_engine_again.mas", "test_api_off.mas", "test_api_vx.mas"})
         std::remove(f);
     printf("%s: %d checks, %d failure(s)\n", fails ? "FAIL" : "ALL OK", checks, fails);
     return fails ? 1 : 0;

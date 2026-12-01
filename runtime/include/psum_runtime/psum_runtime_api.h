@@ -2,6 +2,7 @@
 #define PSUM_RUNTIME_API_H
 
 #include <stddef.h>   /* size_t */
+#include <stdint.h>   /* uint32_t */
 
 /* Every PSUM_* constant and macro of the runtime */
 #include "macros.h"
@@ -39,6 +40,10 @@ typedef struct psum_universe_info {
     int b_order;
     int auto_wrap;               /* 1: positions wrap automatically (see AutoWrap) */
     int enable_float_fields;
+    int particle_has_mass;                /* the particles carry the property: psum_particles_export takes an array for it */
+    int particle_has_charge;
+    int particle_has_weight;
+    int particle_has_random_seed;
 } psum_universe_info;
 
 /* the queue the engine works on, told in plain values (out) */
@@ -126,13 +131,18 @@ typedef struct psum_opt_deposit_desc {
     double weight;               /* weight x charge per particle; NaN: see the particle constants */
 } psum_opt_deposit_desc;
 
-/* read-back arrays; pass pos/vel NULL to query shapes only */
-typedef struct psum_readback {
+/* read-back struct of arrays. Count and dim are always filled, an array when it is not NULL (all NULL: the
+ * shape only). The last four are only for a universe that binds those properties; NULL otherwise */
+typedef struct psum_particles_export {
     size_t count;                /* filled by the runtime */
     int dim;                     /* filled by the runtime */
     double* pos;                 /* dim*count doubles, or NULL */
     double* vel;                 /* dim*count doubles, or NULL */
-} psum_readback;
+    double* mass;                /* count doubles, or NULL */
+    double* charge;              /* count doubles, or NULL */
+    double* weight;              /* count doubles, or NULL */
+    uint32_t* random_seed;       /* count values, or NULL */
+} psum_particles_export;
 
 typedef struct psum_opt_poisson_body_desc {
     const char* file;            /* STL file, ascii or binary */
@@ -219,6 +229,8 @@ int psum_engine_particle_vector_desc_get(psum_engine_t engine, const char* name,
 
 int psum_engine_particle_vector_count(psum_engine_t engine, const psum_obj_particle_vector_desc* vector, size_t* count);
 
+int psum_engine_particle_vector_get_all(psum_engine_t engine, const psum_obj_particle_vector_desc* vector, psum_particles_export* data);
+
 int psum_engine_species_insert(psum_engine_t engine, const psum_obj_species_desc* species, const psum_obj_particle_vector_desc* particles);
 
 /* pos/vel point to `dim` doubles each (dim as given at creation). 
@@ -240,7 +252,7 @@ int psum_engine_particles_count(psum_engine_t engine, const psum_obj_species_des
 /* compacts the species: lazily deleted (invalid) slots are removed */
 int psum_engine_particles_compress(psum_engine_t engine, const psum_obj_species_desc* species);
 
-int psum_engine_leave_buffer_get(psum_engine_t engine, const psum_obj_species_desc* species, psum_readback* out);
+int psum_engine_leave_buffer_get(psum_engine_t engine, const psum_obj_species_desc* species, psum_particles_export* out);
 
 /* shape queries so callers can size buffers exactly */
 int psum_engine_particles_size(psum_engine_t engine, const psum_obj_species_desc* species, size_t* count, int* dim);
@@ -249,9 +261,8 @@ int psum_engine_field_shape(psum_engine_t engine, const psum_obj_field_desc* fie
 
 int psum_engine_particles_get(psum_engine_t engine, const psum_obj_species_desc* species, size_t index, double* pos, double* vel);
 
-/* bulk read-back: pos/vel each hold dim*valid_count doubles;
- * valid particles packed in order */
-int psum_engine_particles_get_all(psum_engine_t engine, const psum_obj_species_desc* species, double* pos, double* vel);
+/* bulk read-back of the species' valid particles, packed in order */
+int psum_engine_particles_get_all(psum_engine_t engine, const psum_obj_species_desc* species, psum_particles_export* data);
 
 /* in-place += value on every node (background charge & friends) */
 int psum_engine_field_add(psum_engine_t engine, const psum_obj_field_desc* field, double value);
@@ -291,8 +302,8 @@ int psum_engine_field_get_node(psum_engine_t engine, const psum_obj_field_desc* 
 /* zeroes a field */
 int psum_engine_field_set_zero(psum_engine_t engine, const psum_obj_field_desc* field);
 
-/* deposited charge -> density: v *= scale / cell measure */
-int psum_engine_deposit_to_density(psum_engine_t engine, const psum_obj_field_desc* field, int geometry, double scale);
+/* deposited charge -> density: v *= scale / cell measure. geometry: PSUM_GEOMETRY_*; boundary: PSUM_BOUNDARY_* */
+int psum_engine_deposit_to_density(psum_engine_t engine, const psum_obj_field_desc* field, int geometry, int boundary, double scale);
 
 /* same grid dim, same QS: copies with double<->float conversion
  * (either direction; identical scalars also fine) */
@@ -300,7 +311,11 @@ int psum_engine_field_copy(psum_engine_t engine, const psum_obj_field_desc* dst,
 
 /* save one object (species / field) into a named .mas archive (replace mode) */
 int psum_engine_species_save_mas(psum_engine_t engine, const psum_obj_species_desc* species, const char* file);
+int psum_engine_species_load_mas(psum_engine_t engine, const psum_obj_species_desc* species, const char* file);
 int psum_engine_field_save_mas(psum_engine_t engine, const psum_obj_field_desc* field, const char* file);
+int psum_engine_field_load_mas(psum_engine_t engine, const psum_obj_field_desc* field, const char* file);
+
+int psum_engine_field_plot(psum_engine_t engine, const psum_obj_field_desc* field, const char* file, const char* variable_names, double time);
 
 int psum_engine_particle_vector_load_mas(psum_engine_t engine, const psum_obj_particle_vector_desc* vector, const char* file);
 int psum_engine_particle_vector_save_mas(psum_engine_t engine, const psum_obj_particle_vector_desc* vector, const char* file);

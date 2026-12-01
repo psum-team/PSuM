@@ -3,6 +3,7 @@
 
 #include <psum/psum.hpp>
 #include "engine/family_manager.hpp"
+#include "managers/particle_vector_manager.hpp"
 #include "engine/families.hpp"
 #include "managers/species.hpp"
 #include "psum_runtime/desc/species_desc.hpp"
@@ -33,16 +34,8 @@ namespace psum_runtime {
         using species_t = species<Universe, Dim>;
         using family = species_family<Universe>;
 
-        // the leave buffers: one device_vector per ENABLED dim, a family of
-        // their own, keyed "<species>_leave_buffer"
-        template <int D>
-        using leave_list = std::conditional_t<Universe::has_dim(D),
-            type_list<keyed_type<D, psum::particle_container::device_vector<particle_t<D>>>>, type_list<>>;
-        using leave_types = typename type_list_cat<
-            typename type_list_cat<leave_list<1>, leave_list<2>>::type, leave_list<3>>::type;
-
-        species_manager(serialization::object_manager& mng)
-            : species_(mng, "species"), leave_(mng, "species") {}
+        species_manager(serialization::object_manager& mng, particle_vector_manager<Universe>& vectors)
+            : species_(mng, "species"), vectors_(vectors) {}
 
         status report(failure& f, int code, const char* name) const { return species_.report(f, code, name); }
         
@@ -86,11 +79,20 @@ namespace psum_runtime {
         }
 
         template <typename Group, typename Vector>
-        static status insert_into(Group& grp, const Vector& particles, size_t* inserted) {
-            const size_t before = grp.size();
+        static status insert_into(Group& grp, const Vector& particles) {
             grp.insert(particles);
-            if (inserted) *inserted = grp.size() - before;
             return PSUM_OK;
+        }
+
+        // the particles of the named particle vector join the species
+        status insert(failure& f, const char* species_name, const char* vector_name) {
+            return vectors_.dispatch(vector_name, f, [&](auto vdim, auto& v) -> int {
+                return dispatch_species(species_name, f, [&](auto sdim, auto& grp) -> int {
+                    // the dimensions agree (judged by the caller)
+                    if constexpr (decltype(sdim)::value != decltype(vdim)::value) return PSUM_ERR_CONFLICT_TYPE;
+                    else return insert_into(grp, v);
+                });
+            });
         }
 
         // size() is the VALID count
@@ -113,43 +115,57 @@ namespace psum_runtime {
             return dispatch_species(name, f, [&](auto, auto& grp) { grp.compress(); return PSUM_OK; });
         }
 
-        // bulk read-back: pos/vel each hold dim*valid_count doubles (see size)
-        status get_all_pv(failure& f, const char* name, double* pos, double* vel) {
-            if (!name || !pos || !vel) return report(f, PSUM_ERR_ARG, "name, pos or vel");
-            return dispatch_species(name, f, [&](auto, auto& grp) { return get_all_one(grp, pos, vel); });
-        }
-
-        // export the leave buffer of a species: the particles recorded (pre-invalidation copies) by the most recent gated kernel
-        // The buffers are a family of their own (one device_vector per dim) keyed "<species>_leave_buffer".
-        status leave_buffer(failure& f, const char* name, size_t* count, int* dim, double* pos, double* vel) {
-            if (!name || !count || !dim) return report(f, PSUM_ERR_ARG, "name, count or dim");
-            const std::string ln = std::string(name) + "_leave_buffer";
-            status r = PSUM_OK;
-            const bool found = leave_.find(ln.c_str(), [&](auto& lv, auto entry) {
-                // the entry found carries its dim as the key
-                constexpr int D = decltype(entry)::type::key;
-                if (lv.overflowed()) {
-                    // capacity exceeded: entries were dropped — report the
-                    // loss as an error instead of handing back truncated data
-                    *count = lv.capacity();
-                    *dim = D;
-                    r = PSUM_ERR_OVERFLOW;
-                    return;
-                }
-                *count = lv.size();
-                *dim = D;
-                if (pos && vel) {
-                    auto host = lv.to_host();
-                    for (size_t k = 0; k < host.size(); k++) {
-                        for (int i = 0; i < D; i++) {
-                            pos[k * D + i] = psum::tag::get<pt::position>(host[k])[i];
-                            vel[k * D + i] = psum::tag::get<pt::velocity>(host[k])[i];
-                        }
-                    }
+        // the species into the file, under its own name
+        status save_mas(failure& f, const psum_obj_species_desc* d, const char* path) {
+            return dispatch_species(d->name, f, [&](auto, auto& grp) -> int {
+                try {
+                    serialization::mas_file fp(path, serialization::mas_file::replaceMode);
+                    save(fp, d->name, grp);
+                    return PSUM_OK;
+                } catch (const std::exception&) {
+                    return int(f.report(PSUM_ERR_IO, std::string("the file '") + path + "': the file cannot be written"));
                 }
             });
-            if (!found) return leave_.report(f, PSUM_ERR_NOT_FOUND, name);   // no leave buffer yet
-            return leave_.report(f, r, name);   // an overflowed buffer is said here, about the species
+        }
+        status load_mas(failure& f, const psum_obj_species_desc* d, const char* path) {
+            return dispatch_species(d->name, f, [&](auto, auto& grp) -> int {
+                bool replacing = false;
+                try {
+                    serialization::mas_file fp(path, serialization::mas_file::quickMode);   // a missing file is refused here
+                    replacing = true;   // the file is open: a failure from here on may leave it damaged
+                    load(fp, d->name, grp);
+                } catch (const std::exception&) {
+                    const std::string unreadable = std::string("the file '") + path + "': the file cannot be read";
+                    return int(f.report(PSUM_ERR_IO, unreadable + (replacing ? std::string("; the data of the species '") + d->name + "' may be damaged" : "")));
+                }
+                using Protocol = desc_family_protocol<psum_obj_species_desc, species_family<Universe>>;
+                psum_obj_species_desc real{};
+                Protocol::extract(grp, real);
+                const equality verdict = Protocol::equal(real, *d);
+                if (verdict != equality::same) return verdict == equality::type_diff ? PSUM_ERR_CONFLICT_TYPE : PSUM_ERR_CONFLICT_VALUE;
+                return PSUM_OK;
+            });
+        }
+        // the species' valid particles into `out`, array by array (see psum_particles_export); all arrays NULL: count and dim
+        status get_all(failure& f, const char* name, psum_particles_export* out) {
+            return dispatch_species(name, f, [&](auto dim_constant, auto& grp) {
+                using Group = std::remove_cvref_t<decltype(grp)>;
+                using Particle = typename Group::value_type;
+                if (!(out->pos || out->vel || out->mass || out->charge || out->weight || out->random_seed)) {
+                    out->count = grp.size();
+                    out->dim = decltype(dim_constant)::value;
+                    return PSUM_OK;
+                }
+                return vectors_.export_vector(grp.get_content(), out, [](const Particle& p) { return Group::validator::is_valid(p); });
+            });
+        }
+        // export the leave buffer of a species: the particles recorded (pre-invalidation copies) by the most recent gated kernel
+        // A buffer is a device_vector<P> in the object manager, keyed "<species>_leave_buffer", read through the particle-vector family
+        status leave_buffer(failure& f, const char* species_name, psum_particles_export* out) {
+            failure why;
+            const int r = vectors_.get_all(why, (std::string(species_name) + "_leave_buffer").c_str(), out);
+            if (r) return report(f, r, species_name);
+            return PSUM_OK;
         }
 
         // reads the index-th VALID particle (skips lazily deleted slots)
@@ -160,7 +176,7 @@ namespace psum_runtime {
 
     private:
         family_manager<family> species_;
-        family_manager<leave_types> leave_;
+        particle_vector_manager<Universe>& vectors_;   // the form particles come and go in
 
         template <int Dim>
         status append_one(species_t<Dim>& grp, const double* pos, const double* vel) {
@@ -191,20 +207,6 @@ namespace psum_runtime {
             return report(f, PSUM_ERR_ARG, ("index " + std::to_string(index) + " beyond the valid count").c_str());
         }
 
-        template <int Dim>
-        status get_all_one(species_t<Dim>& grp, double* pos, double* vel) {
-            auto host = grp.get_content().to_host();
-            size_t k = 0;
-            for (auto& p : host) {
-                if (!species_t<Dim>::validator::is_valid(p)) continue;
-                for (int i = 0; i < Dim; i++) {
-                    pos[k * Dim + i] = psum::tag::get<pt::position>(p)[i];
-                    vel[k * Dim + i] = psum::tag::get<pt::velocity>(p)[i];
-                }
-                k++;
-            }
-            return PSUM_OK;
-        }
     };
 
     // species  <->  the species<Universe, Dim> family

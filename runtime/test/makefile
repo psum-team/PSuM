@@ -41,4 +41,4 @@ test_errors: test_errors.cpp ../bin/psumrt.so
 check: tsi sheath sphere_rz test_push test_poisson test_body test_errors
 	./tsi && ./sheath 2000 && ./sphere_rz && ./test_errors
 
-.PHONY: check test_push test_poisson test_body test_errors
+.PHONY: check test_push test_poisson test_body
