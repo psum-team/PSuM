@@ -5,7 +5,7 @@
 # and src/serialization/bin/lzma_vendor.o: run build.sh, in either mode, before make here.
 -include ../config.mk
 
-INCLUDES = -I ../include -I ../src -I src
+INCLUDES = -I ../include -I ../src -I src -I include
 
 ACPP ?= acpp
 

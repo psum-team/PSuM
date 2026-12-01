@@ -5,8 +5,8 @@
 // manager takes its family from here instead of defining it in place.
 
 #include <psum/psum.hpp>
-#include "family.hpp"
-#include "species.hpp"
+#include "engine/family.hpp"
+#include "managers/species.hpp"
 
 namespace psum_runtime {
 

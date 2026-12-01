@@ -28,8 +28,8 @@
 [] limited DSMC module catalogue
 
 - non-functional features
+[x] macros manager
 [] more generic object manager, including other common types
 [] callback function interface
 [] interface expansion convention
 [] runtime test system
-[] macros manager

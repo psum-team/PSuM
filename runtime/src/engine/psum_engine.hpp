@@ -11,21 +11,22 @@
 #include <filesystem>
 #include <memory>
 #include <cstdio>
+#include <system_error>
 #include <string>
 #include <type_traits>
-#include "psum_runtime_api.h"
-#include "failure.hpp"
-#include "universe.hpp"
-#include "particle_operation.hpp"
-#include "particle_operation_dispatch.hpp"
-#include "grid_manager.hpp"
-#include "field_manager.hpp"
-#include "field_operation.hpp"
-#include "species_manager.hpp"
-#include "scalar_manager.hpp"
-#include "particle_vector_manager.hpp"
-#include "poisson.hpp"
-#include "poisson_body.hpp"
+#include "psum_runtime/psum_runtime_api.h"
+#include "engine/failure.hpp"
+#include "engine/universe.hpp"
+#include "push/particle_operation.hpp"
+#include "push/particle_operation_dispatch.hpp"
+#include "managers/grid_manager.hpp"
+#include "managers/field_manager.hpp"
+#include "managers/field_operation.hpp"
+#include "managers/species_manager.hpp"
+#include "managers/scalar_manager.hpp"
+#include "managers/particle_vector_manager.hpp"
+#include "poisson/poisson.hpp"
+#include "poisson/poisson_body.hpp"
 
 namespace psum_runtime {
 
@@ -40,12 +41,14 @@ namespace psum_runtime {
 
         psum_engine()
             : mng_("", q_), grid_manager_(mng_), field_manager_(mng_, q_, grid_manager_),
-              field_operation_(field_manager_), species_manager_(mng_), scalar_manager_(mng_), particle_vector_manager_(mng_, q_) {}
+              field_operation_(field_manager_), particle_vector_manager_(mng_, q_), species_manager_(mng_, particle_vector_manager_),
+              scalar_manager_(mng_) {}
         // an engine bound to a file psum_engine_save wrote: object_manager loads an object from it
         // when the object is first asked for. A poisson slot is not an object: it is initialized again
         psum_engine(const char* from)
-            : mng_(from, q_), grid_manager_(mng_), field_manager_(mng_, q_, grid_manager_),
-              field_operation_(field_manager_), species_manager_(mng_), scalar_manager_(mng_), particle_vector_manager_(mng_, q_) {}
+            : mng_(from, q_), bound_(from), grid_manager_(mng_), field_manager_(mng_, q_, grid_manager_),
+              field_operation_(field_manager_), particle_vector_manager_(mng_, q_), species_manager_(mng_, particle_vector_manager_),
+              scalar_manager_(mng_) {}
 
         void begin() {
             if (fail_.code != PSUM_OK)
@@ -140,7 +143,12 @@ namespace psum_runtime {
             return r ? r : field_operation_.copy(fail_, dst->name, src->name);
         }
         int zero_field(const psum_obj_field_desc* d) { return judged(d, [&] { return field_operation_.zero(fail_, d->name); }); }
-        int deposit_to_density(const psum_obj_field_desc* d, int axi, double scale) { return judged(d, [&] { return field_operation_.deposit_to_density(fail_, d->name, axi, scale); }); }
+        int deposit_to_density(const psum_obj_field_desc* d, int geometry, int boundary, double scale) {
+            if ((geometry != PSUM_GEOMETRY_CARTESIAN && geometry != PSUM_GEOMETRY_AXISYMMETRIC)
+                || (boundary != PSUM_BOUNDARY_FULL_VOLUME && boundary != PSUM_BOUNDARY_HALF_VOLUME))
+                return fail_.report(PSUM_ERR_ARG, "geometry has to be a PSUM_GEOMETRY_* kind and boundary a PSUM_BOUNDARY_* kind");
+            return judged(d, [&] { return field_operation_.deposit_to_density(fail_, d->name, geometry == PSUM_GEOMETRY_AXISYMMETRIC, boundary == PSUM_BOUNDARY_HALF_VOLUME, scale); });
+        }
 
         // ---------- poisson solve ----------
         int poisson_init(const psum_opt_poisson_desc& p) {
@@ -284,7 +292,13 @@ namespace psum_runtime {
             return judged(d, [&] { return species_manager_.size(fail_, d->name, count, dim); });
         }
         int particles_compress(const psum_obj_species_desc* d) { return judged(d, [&] { return species_manager_.compress(fail_, d->name); }); }
-        int particles_get_all(const psum_obj_species_desc* d, double* pos, double* vel) { return judged(d, [&] { return species_manager_.get_all_pv(fail_, d->name, pos, vel); }); }
+        int particles_get_all(const psum_obj_species_desc* d, psum_particles_export* out) {
+            if (!out) return null_argument("out");
+            return judged(d, [&] {
+                if (const int asked = asked_the_unbound(out)) return asked;
+                return int(species_manager_.get_all(fail_, d->name, out));
+            });
+        }
         int particles_get(const psum_obj_species_desc* d, size_t index, double* pos, double* vel) { return judged(d, [&] { return species_manager_.get(fail_, d->name, index, pos, vel); }); }
 
         // ---------- particle vectors ----------
@@ -300,22 +314,36 @@ namespace psum_runtime {
             if (!count) return null_argument("count");
             return judged(d, [&] { return particle_vector_manager_.count(fail_, d->name, count); });
         }
+        int particle_vector_get_all(const psum_obj_particle_vector_desc* d, psum_particles_export* out) {
+            if (!out) return null_argument("out");
+            return judged(d, [&] {
+                if (const int asked = asked_the_unbound(out)) return asked;
+                return int(particle_vector_manager_.get_all(fail_, d->name, out));
+            });
+        }
         int particle_vector_load_mas(const psum_obj_particle_vector_desc* d, const char* file) {
             if (!file) return null_argument("file");
             return judged(d, [&] { return particle_vector_manager_.load_mas(fail_, d->name, file); });
         }
         int particle_vector_save_mas(const psum_obj_particle_vector_desc* d, const char* file) {
             if (!file) return null_argument("file");
-            return judged(d, [&] { return particle_vector_manager_.save_mas(fail_, d->name, file); });
+            int r = judge(d);
+            if (!r && !file) r = null_argument("file");
+            if (!r) r = refuse_bound_file(file);
+            return r ? r : int(particle_vector_manager_.save_mas(fail_, d->name, file));
         }
         // the mas templates of this build's particles, in the two forms a file takes
         int particle_mas_template(int dim, const char* file) {
-            if (dim < 1 || dim > 3) return fail_.report(PSUM_ERR_ARG, "dim is not 1, 2 or 3");
-            return particle_vector_manager_.template_particle(fail_, dim, file);
+            if (!file) return null_argument("file");
+            int r = refuse_bound_file(file);
+            if (!r && (dim < 1 || dim > 3)) r = fail_.report(PSUM_ERR_ARG, "dim is not 1, 2 or 3");
+            return r ? r : int(particle_vector_manager_.template_particle(fail_, dim, file));
         }
         int particle_vector_mas_template(int dim, const char* file) {
-            if (dim < 1 || dim > 3) return fail_.report(PSUM_ERR_ARG, "dim is not 1, 2 or 3");
-            return particle_vector_manager_.template_vector(fail_, dim, file);
+            if (!file) return null_argument("file");
+            int r = refuse_bound_file(file);
+            if (!r && (dim < 1 || dim > 3)) r = fail_.report(PSUM_ERR_ARG, "dim is not 1, 2 or 3");
+            return r ? r : int(particle_vector_manager_.template_vector(fail_, dim, file));
         }
 
         // the one way particles enter a species: the vector its descriptor
@@ -327,13 +355,7 @@ namespace psum_runtime {
             if (species->dim != particles->dim)
                 return fail_.report(PSUM_ERR_CONFLICT_TYPE, std::string("the species '") + species->name
                     + "' and the particle vector '" + particles->name + "' are not of one dimension");
-            return particle_vector_manager_.dispatch(particles->name, fail_, [&](auto vdim, auto& v) -> int {
-                return species_manager_.dispatch_species(species->name, fail_, [&](auto sdim, auto& grp) -> int {
-                    // the dimensions agree (judged above); the guard keeps insert_into from being made for the others
-                    if constexpr (decltype(sdim)::value != decltype(vdim)::value) return PSUM_ERR_CONFLICT_TYPE;
-                    else return species_manager_.insert_into(grp, v, nullptr);
-                });
-            });
+            return species_manager_.insert(fail_, species->name, particles->name);
         }
 
         // ---------- particle operations ----------
@@ -416,36 +438,47 @@ namespace psum_runtime {
             });
         }
 
-        // save a single object (one species / one field) into a named .mas
-        // archive (replace mode)
+        // save one object (one species / one field) into a named .mas, and load it back
         int species_save(const psum_obj_species_desc* d, const char* path) {
             int r = judge(d);
             if (!r && !path) r = null_argument("path");
-            if (r) return r;
-            return species_manager_.dispatch_species(d->name, fail_, [&](auto, auto& grp) -> int {
-                return write_mas(fail_, path, [&] {
-                    serialization::mas_file fp(path, serialization::mas_file::replaceMode);
-                    save(fp, std::string(d->name), grp);
-                });
-            });
+            if (!r) r = refuse_bound_file(path);
+            return r ? r : int(species_manager_.save_mas(fail_, d, path));
         }
         int field_save(const psum_obj_field_desc* d, const char* path) {
             int r = judge(d);
             if (!r && !path) r = null_argument("path");
-            if (r) return r;
-            int code = PSUM_OK;
-            const bool found = field_manager_.find_any_field(d->name, [&](auto& f, auto) {
-                code = write_mas(fail_, path, [&] {
-                    serialization::mas_file fp(path, serialization::mas_file::replaceMode);
-                    save(fp, std::string(d->name), f);
-                });
-            });
-            return found ? code : PSUM_ERR_NOT_FOUND;
+            if (!r) r = refuse_bound_file(path);
+            return r ? r : int(field_manager_.save_mas(fail_, d, path));
         }
-
-        int leave_buffer_get(const psum_obj_species_desc* d, psum_readback* out) {
+        // load one object back from the file its save wrote: the file's content and invariants become the object's;
+        // when they differ from the descriptor's the code is CONFLICT_* (the object is the file's now, the descriptor stale)
+        int species_load(const psum_obj_species_desc* d, const char* path) {
+            int r = judge(d);
+            if (!r && !path) r = null_argument("path");
+            return r ? r : int(species_manager_.load_mas(fail_, d, path));
+        }
+        int field_load(const psum_obj_field_desc* d, const char* path) {
+            int r = judge(d);
+            if (!r && !path) r = null_argument("path");
+            return r ? r : int(field_manager_.load_mas(fail_, d, path));
+        }
+        int field_plot(const psum_obj_field_desc* d, const char* path, const char* variable_names, double time) {
+            int r = judge(d);
+            if (!r && !path) r = null_argument("path");
+            return r ? r : int(field_manager_.plot(fail_, d->name, path, variable_names, time));
+        }
+        int leave_buffer_get(const psum_obj_species_desc* d, psum_particles_export* out) {
             if (!out) return null_argument("out");
-            return judged(d, [&] { return species_manager_.leave_buffer(fail_, d->name, &out->count, &out->dim, out->pos, out->vel); });
+            return judged(d, [&] {
+                if (const int r = asked_the_unbound(out)) return r;
+                return int(species_manager_.leave_buffer(fail_, d->name, out));
+            });
+        }
+        // an array of `out` asks for a property this universe's particles do not carry: ARG, or 0
+        int asked_the_unbound(const psum_particles_export* out) {
+            const char* which = unbound_property<typename Universe::template particle<1>>(*out);
+            return which ? fail_.report(PSUM_ERR_ARG, std::string("this universe's particles carry no ") + which) : PSUM_OK;
         }
 
         // runtime introspection of the engine's universe
@@ -460,6 +493,10 @@ namespace psum_runtime {
             info->b_order = Universe::b_order;
             info->auto_wrap = Universe::auto_wrap ? 1 : 0;
             info->enable_float_fields = Universe::enable_float_fields ? 1 : 0;
+            info->particle_has_mass = P1::template contains<pt::mass>() ? 1 : 0;
+            info->particle_has_charge = P1::template contains<pt::charge>() ? 1 : 0;
+            info->particle_has_weight = P1::template contains<pt::weight>() ? 1 : 0;
+            info->particle_has_random_seed = P1::template contains<pt::random_seed>() ? 1 : 0;
             return PSUM_OK;
         }
 
@@ -579,26 +616,24 @@ namespace psum_runtime {
 
         sycl::queue q_{sycl::default_selector()};
         serialization::object_manager mng_;
+        std::string bound_;                 // the file an engine was restored from is the engine's to read: an object saved into it would cut the objects of it that are not in memory yet
+        int refuse_bound_file(const char* path) {
+            std::error_code ec;
+            if (bound_.empty() || !std::filesystem::exists(path, ec)) return PSUM_OK;
+            const bool same = std::filesystem::equivalent(path, bound_, ec);
+            if (!same || ec) return PSUM_OK;
+            return fail_.report(PSUM_ERR_IO, std::string("the file '") + path + "': the engine was restored from it, so nothing of it is saved there");
+        }
         failure fail_;                          // handed down to whatever fails in the call: its notes stay until taken, its code is one call's
         psum_status last_code_ = PSUM_OK;       // the code of the most recent call that failed; PSUM_OK once the notes are taken
         grid_manager<Universe> grid_manager_;          // declared before field_manager_: that one refers to it
         field_manager<Universe> field_manager_;
         field_operation<Universe> field_operation_;   // numerical work on fields
+        particle_vector_manager<Universe> particle_vector_manager_;   // vector<P> and device_vector<P> objects: the form particles are inserted in
         species_manager<Universe> species_manager_;
         scalar_manager scalar_manager_;           // named int / double values
-        particle_vector_manager<Universe> particle_vector_manager_;   // vector<P> and device_vector<P> objects: the form particles are inserted in
         poisson::slots poisson_slots_;
 
-        // a save. The library reports a file it cannot write by an exception;
-        // it stops here and becomes PSUM_ERR_IO, said with the file's name
-        int write_mas(failure& f, const char* path, auto&& write) {
-            try {
-                write();
-            } catch (const std::exception&) {
-                return f.report(PSUM_ERR_IO, std::string("the file '") + path + "': the file cannot be written");
-            }
-            return PSUM_OK;
-        }
         // the constants a push or a deposit needs.
         // From the three channels: the call, or the species, or the particle
         template <typename Particle, typename Group>

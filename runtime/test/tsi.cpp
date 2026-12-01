@@ -4,7 +4,7 @@
 #include <random>
 #include <string>
 #include <vector>
-#include "psum_runtime_api.h"
+#include "psum_runtime/psum_runtime_api.h"
 
 static double wrapL(double x, double L) {
     while (x < 0.0) x += L;
@@ -53,7 +53,7 @@ int main() {
 
     for (int iter = 0; iter < iters; iter++) {
         psum_engine_field_copy(e, &rho, &cnt);
-        psum_engine_deposit_to_density(e, &rho, PSUM_GEOMETRY_CARTESIAN, Q);
+        psum_engine_deposit_to_density(e, &rho, PSUM_GEOMETRY_CARTESIAN, PSUM_BOUNDARY_HALF_VOLUME, Q);
         psum_engine_field_add(e, &rho, rho_bg);
         psum_engine_field_copy(e, &hr, &rho);
         psum_engine_poisson_solve(e, PSUM_POISSON_1D, &hr, &hphi);
@@ -64,11 +64,11 @@ int main() {
           psum_engine_leapfrog(e, &d); }
 
         size_t lc = 0; int ld = 0;
-        psum_readback rb = { 0, 0, NULL, NULL };
+        psum_particles_export rb = { 0, 0, NULL, NULL };
         if (psum_engine_leave_buffer_get(e, &sp_e, &rb) == 0) { lc = rb.count; ld = rb.dim; }
         if (lc > 0) {
             std::vector<double> lp(lc * ld), lv(lc * ld), wp(lc * ld), wv(lc * ld);
-            { psum_readback rb2 = { 0, 0, lp.data(), lv.data() }; psum_engine_leave_buffer_get(e, &sp_e, &rb2); }
+            { psum_particles_export rb2 = { 0, 0, lp.data(), lv.data() }; psum_engine_leave_buffer_get(e, &sp_e, &rb2); }
             for (size_t k = 0; k < lc; k++) {
                 wp[k * ld] = wrapL(lp[k * ld], length);
                 wv[k * ld] = lv[k * ld];

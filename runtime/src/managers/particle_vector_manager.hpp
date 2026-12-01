@@ -2,12 +2,10 @@
 #define PSUM_RUNTIME_PARTICLE_VECTOR_MANAGER_HPP
 
 #include <psum/psum.hpp>
-#include "family.hpp"
-#include "family_manager.hpp"
-#include "status.hpp"
-#include "desc/particle_vector_desc.hpp"
-#include <algorithm>
-#include <array>
+#include "engine/family.hpp"
+#include "engine/family_manager.hpp"
+#include "psum_runtime/status.hpp"
+#include "psum_runtime/desc/particle_vector_desc.hpp"
 #include <filesystem>
 #include <string>
 #include <type_traits>
@@ -28,6 +26,36 @@ namespace psum_runtime {
     template <typename T> struct is_device_vector : std::false_type {};
     template <typename T> struct is_device_vector<psum::particle_container::device_vector<T>> : std::true_type {};
 
+    // the array of `out` that asks for a property these particles do not carry, or null when there is none
+    template <typename Particle>
+    inline const char* unbound_property(const psum_particles_export& out) {
+        if (out.mass && !Particle::template contains<pt::mass>()) return "mass";
+        if (out.charge && !Particle::template contains<pt::charge>()) return "charge";
+        if (out.weight && !Particle::template contains<pt::weight>()) return "weight";
+        if (out.random_seed && !Particle::template contains<pt::random_seed>()) return "random_seed";
+        return nullptr;
+    }
+
+    // the particles of `host` that `valid` accepts, into the arrays of `out` that are not NULL; count and dim always
+    template <typename Particle, typename Range, typename Valid>
+    inline void export_particles(const Range& host, psum_particles_export& out, Valid&& valid) {
+        constexpr int dim = particle_dim_v<Particle>;
+        size_t k = 0;
+        for (const auto& p : host) {
+            if (!valid(p)) continue;
+            for (int i = 0; i < dim; i++) {
+                if (out.pos) out.pos[k * dim + i] = psum::tag::get<pt::position>(p)[i];
+                if (out.vel) out.vel[k * dim + i] = psum::tag::get<pt::velocity>(p)[i];
+            }
+            if constexpr (Particle::template contains<pt::mass>()) { if (out.mass) out.mass[k] = psum::tag::get<pt::mass>(p); }
+            if constexpr (Particle::template contains<pt::charge>()) { if (out.charge) out.charge[k] = psum::tag::get<pt::charge>(p); }
+            if constexpr (Particle::template contains<pt::weight>()) { if (out.weight) out.weight[k] = psum::tag::get<pt::weight>(p); }
+            if constexpr (Particle::template contains<pt::random_seed>()) { if (out.random_seed) out.random_seed[k] = psum::tag::get<pt::random_seed>(p); }
+            k++;
+        }
+        out.count = k;
+        out.dim = dim;
+    }
     // the key of a family entry: twice the dimension of its particles, plus 1 for the device
     constexpr int vector_key_of(int dim, bool on_device) { return dim * 2 + (on_device ? 1 : 0); }
     template <int Dim, int OnDevice>
@@ -133,13 +161,44 @@ namespace psum_runtime {
             if (!name || !out) return report(f, PSUM_ERR_ARG, "name or out");
             return dispatch(name, f, [&](auto, auto& v) { *out = v.size(); return PSUM_OK; });
         }
+        // the particles of a container (a std::vector<P> or a device_vector<P>) into `out`, those that `valid`
+        // accepts; count and dim always (see psum_particles_export). A device vector that overflowed dropped
+        // entries: said, not handed back truncated
+        template <typename Vector, typename Valid>
+        status export_vector(const Vector& v, psum_particles_export* out, Valid&& valid) const {
+            using Particle = typename Vector::value_type;
+            if constexpr (is_device_vector<std::remove_cvref_t<Vector>>::value) {
+                if (v.overflowed()) {
+                    out->count = v.capacity();
+                    out->dim = particle_dim_v<Particle>;
+                    return PSUM_ERR_OVERFLOW;
+                }
+            }
+            if (out->pos || out->vel || out->mass || out->charge || out->weight || out->random_seed) {
+                if constexpr (is_device_vector<std::remove_cvref_t<Vector>>::value) {
+                    const auto host = v.to_host();
+                    export_particles<Particle>(host, *out, std::forward<Valid>(valid));
+                } else {
+                    export_particles<Particle>(v, *out, std::forward<Valid>(valid));
+                }
+            } else {
+                out->count = v.size();
+                out->dim = particle_dim_v<Particle>;
+            }
+            return PSUM_OK;
+        }
+        // the vector named `name`, all of it
+        status get_all(failure& f, const char* name, psum_particles_export* out) {
+            if (!name || !out) return report(f, PSUM_ERR_ARG, "name or out");
+            return dispatch(name, f, [&](auto, auto& v) { return export_vector(v, out, [](const auto&) { return true; }); });
+        }
 
         // ---------------- load by mas ----------------
         // A particle vector's file is the vector and nothing else: one block
         // per property a particle carries, named <name>.<property>.
         status load_mas(failure& f, const char* name, const char* path) {
             if (!name || !path) return report(f, PSUM_ERR_ARG, "name or path");
-            return dispatch(name, f, [&](auto, auto& v) { return load_particle_vector(v, path, f); });
+            return dispatch(name, f, [&](auto, auto& v) { return load_particle_vector(v, name, path, f); });
         }
         // the vector as such a file (a vector<P>), under its own name; the file is replaced
         status save_mas(failure& f, const char* name, const char* path) {
@@ -156,80 +215,46 @@ namespace psum_runtime {
             return f.report(PSUM_ERR_IO, std::string("the file '") + path + "': " + why);
         }
 
-        // ---- what a file has to be, before anything is handed to the loader ----
-        template <typename T> struct is_vector_type : std::false_type {};
-        template <typename S, int R, int C, int O> struct is_vector_type<Eigen::Matrix<S, R, C, O>> : std::true_type {};
-        template <typename T> struct block_tail { static constexpr std::array<uint64_t, 2> value{1, 1}; };
-        template <typename S, int R, int C, int O> struct block_tail<Eigen::Matrix<S, R, C, O>> {
-            static constexpr std::array<uint64_t, 2> value{uint64_t(R), uint64_t(C)};
-        };
-
-        template <typename T>
-        static bool block_fits(const std::vector<uint64_t>& have, bool counted, uint64_t count) {
-            const auto tail = block_tail<T>::value;
-            if constexpr (is_vector_type<T>::value) {
-                return counted ? have.size() == 3 && have[0] == count && have[1] == tail[0] && have[2] == tail[1]
-                               : have.size() == 2 && have[0] == tail[0] && have[1] == tail[1];
-            } else {
-                return counted ? have.size() == 2 && have[0] == count && have[1] == 1
-                               : have.size() == 2 && have[0] == 1 && have[1] == 1;
+        // the blocks of one particle: {dim, 1} for position and velocity, {1, 1} for the rest. The library's
+        // single-particle load does not ask, and a wrong shape trips an Eigen assertion (this build has no NDEBUG)
+        template <typename Particle>
+        static bool one_particle_fits(serialization::mas_file& fp, const std::string& prefix) {
+            const std::string at = prefix + ".";
+            for (const auto& head : fp.getHeads()) {
+                const std::string& block = head.info.blockName;
+                if (block.compare(0, at.size(), at) != 0) return false;
+                const std::string property = block.substr(at.size());
+                const bool vector_member = property == pt::position::tag_name || property == pt::velocity::tag_name;
+                const std::vector<uint64_t> want = vector_member ? std::vector<uint64_t>{uint64_t(particle_dim_v<Particle>), 1}
+                                                                : std::vector<uint64_t>{1, 1};
+                if (head.info.blockShape != want) return false;
             }
-        }
-
-        template <typename Particle, size_t... I>
-        static bool shapes_fit(std::index_sequence<I...>, const std::vector<std::vector<uint64_t>>& shapes, size_t lead) {
-            if (lead >= shapes.size()) return false;
-            const std::vector<uint64_t>& first = shapes[lead];
-            const bool counted = first.size() == 3;
-            if (!counted && first.size() != 2) return false;
-            const uint64_t count = counted ? first[0] : 1;
-            using properties = typename Particle::tuple_of_type;
-            return (block_fits<std::tuple_element_t<I, properties>>(shapes[I], counted, count) && ...);
+            return true;
         }
 
         template <typename Particle>
-        status load_particle_vector(std::vector<Particle>& v, const char* path, failure& f) {
-            if (!std::filesystem::exists(path)) return report_io_err(f, path, "there is no such file");
+        status load_particle_vector(std::vector<Particle>& v, const char* name, const char* path, failure& f) {
+            std::error_code ec;
+            if (!std::filesystem::exists(path, ec)) return report_io_err(f, path, "there is no such file");
             try {
-                serialization::mas_file fp(path);
-                const std::vector<std::string> properties = psum::tag::foundation::get_tag_name_vector<Particle>();
-                const size_t lead = size_t(std::find(properties.begin(), properties.end(),
-                                                      std::string(pt::position::tag_name)) - properties.begin());
-                std::string name;
-                std::vector<int> seen(properties.size(), 0);
-                std::vector<std::vector<uint64_t>> shapes(properties.size());
-                for (const auto& head : fp.getHeads()) {
-                    const std::string& block = head.info.blockName;
-                    const size_t dot = block.rfind('.');
-                    const bool hooked = dot != std::string::npos && dot > 0 && dot + 1 < block.size();
-                    const std::string property = hooked ? block.substr(dot + 1) : std::string();
-                    const size_t p = hooked ? size_t(std::find(properties.begin(), properties.end(), property) - properties.begin())
-                                            : properties.size();
-                    if (p == properties.size())
-                        return report_io_err(f, path, "a block of the file is not named <name>.<a property of this particle>");
-                        // not <name>.<a property of this particle>
-                    const std::string its_name = block.substr(0, dot);
-                    if (!name.empty() && name != its_name)
-                        return report_io_err(f, path, "the blocks of the file do not sit under one name");
-                        // the block sits under another name
-                    name = its_name;
-                    seen[p]++;
-                    shapes[p] = head.info.blockShape;
-                }
-                for (const int n : seen) if (n != 1)
-                    return report_io_err(f, path, "a property of this particle is missing from the file, or is there twice");
-                    // a property missing, or there twice
-                if (!shapes_fit<Particle>(std::make_index_sequence<std::tuple_size_v<typename Particle::tuple_of_type>>{},shapes, lead))
-                    return report_io_err(f, path, "a block of the file has another shape than one particle, or a vector of them, takes");
-                    // of another shape than either form
-                if (shapes[lead].size() == 3) {
-                    std::vector<Particle> loaded;
-                    load(fp, name, loaded);                                     // the standard load of a vector<P>
-                    v.swap(loaded);
+                serialization::mas_file fp(path, serialization::mas_file::quickMode);   // a missing file is refused, never made
+                fp.readHead();
+                const std::string first = fp.getHeads().empty() ? std::string() : fp.getHeads().front().info.blockName;
+                const std::string prefix = first.substr(0, first.rfind('.'));   // the vector's own name, or a template's
+                if (prefix != name && prefix != "particle" && prefix != "particles")
+                    return f.report(PSUM_ERR_IO, std::string("the file '") + path + "': the blocks of the file are not under the name '" + name + "'");
+                const bool one = prefix == "particle"                                            // the template with one particle to fill in
+                              && !fp.getHeads().empty() && fp.getHeads().front().info.blockShape.size() == 2;
+                if (one && !one_particle_fits<Particle>(fp, prefix))
+                    return report_io_err(f, path, "a block of the file has another shape than one particle takes");
+                if (one) {
+                    Particle one_p{};
+                    load(fp, prefix, one_p);
+                    v.assign(1, one_p);
                 } else {
-                    Particle one{};                                             // the standard load of one P
-                    load(fp, name, one);
-                    v.assign(1, one);
+                    std::vector<Particle> loaded;
+                    load(fp, prefix, loaded);
+                    v.swap(loaded);
                 }
                 return PSUM_OK;
             } catch (...) {              // whatever the loader throws: a file is never worth a process
@@ -238,9 +263,9 @@ namespace psum_runtime {
         }
 
         template <typename Particle>
-        status load_particle_vector(psum::particle_container::device_vector<Particle>& v, const char* path, failure& f) {
+        status load_particle_vector(psum::particle_container::device_vector<Particle>& v, const char* name, const char* path, failure& f) {
             std::vector<Particle> loaded;
-            const status r = load_particle_vector(loaded, path, f);
+            const status r = load_particle_vector(loaded, name, path, f);
             if (r) return r;
             v = psum::particle_container::device_vector<Particle>(q_, loaded);
             v.reserve(loaded.size() * 1.2);

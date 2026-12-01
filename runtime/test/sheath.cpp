@@ -3,7 +3,7 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
-#include "psum_runtime_api.h"
+#include "psum_runtime/psum_runtime_api.h"
 
 // Maxwellian x-velocity from plain rand(): sin(2 pi R) sqrt(-ln R) * sqrt(2 kT/m)
 static double maxwell_x(double T, double mass) {
@@ -47,7 +47,7 @@ int main(int argc, char** argv) {
     size_t dead_e = 0, dead_i = 0;
 
     for (long iter = 0; iter < iters; iter++) {
-        psum_engine_deposit_to_density(e, &q, PSUM_GEOMETRY_CARTESIAN, q_e);
+        psum_engine_deposit_to_density(e, &q, PSUM_GEOMETRY_CARTESIAN, PSUM_BOUNDARY_HALF_VOLUME, q_e);
         psum_engine_field_copy(e, &hq, &q);
         psum_engine_poisson_solve(e, PSUM_POISSON_1D, &hq, &hphi);
         psum_engine_field_copy(e, &phi, &hphi);
@@ -58,9 +58,9 @@ int main(int argc, char** argv) {
         { psum_opt_leapfrog_desc d = { .species="i", .e_field="phi", .e_id=0, .dt=dt, .deposit_field="q", .q_m=q_e / mass_ar, .deposit_weight=weight };
           psum_engine_leapfrog(e, &d); }
 
-        { psum_readback rb = { 0, 0, NULL, NULL };
+        { psum_particles_export rb = { 0, 0, NULL, NULL };
           if (psum_engine_leave_buffer_get(e, &sp_e, &rb) == 0) dead_e += rb.count; }
-        { psum_readback rb = { 0, 0, NULL, NULL };
+        { psum_particles_export rb = { 0, 0, NULL, NULL };
           if (psum_engine_leave_buffer_get(e, &sp_i, &rb) == 0) dead_i += rb.count; }
 
         auto inject = [&](const psum_obj_species_desc* grp, double T, double mass) {

@@ -2,8 +2,8 @@
 #define PSUM_RUNTIME_SCALAR_MANAGER_HPP
 
 #include <psum/psum.hpp>
-#include "family_manager.hpp"
-#include "desc/scalar_desc.hpp"
+#include "engine/family_manager.hpp"
+#include "psum_runtime/desc/scalar_desc.hpp"
 #include <string>
 #include <type_traits>
 

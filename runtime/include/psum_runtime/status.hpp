@@ -1,7 +1,7 @@
 #ifndef PSUM_RUNTIME_STATUS_HPP
 #define PSUM_RUNTIME_STATUS_HPP
 
-#include "macros.h"
+#include "psum_runtime/macros.h"
 
 typedef enum psum_status {
     PSUM_OK = 0,

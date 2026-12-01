@@ -2,11 +2,12 @@
 #define PSUM_RUNTIME_FIELD_MANAGER_HPP
 
 #include <psum/psum.hpp>
-#include "family_manager.hpp"
-#include "families.hpp"
-#include "grid_manager.hpp"
-#include "desc/field_desc.hpp"
-#include "macros.h"
+#include "engine/family_manager.hpp"
+#include <fstream>
+#include "engine/families.hpp"
+#include "managers/grid_manager.hpp"
+#include "psum_runtime/desc/field_desc.hpp"
+#include "psum_runtime/macros.h"
 #include <cstddef>
 #include <unordered_map>
 #include <string>
@@ -47,6 +48,56 @@ namespace psum_runtime {
         template <typename F>
         status dispatch_host_field(const char* name, failure& f, F&& fn) {
             return fields_.template dispatch_if<is_host_field>(name, f, std::forward<F>(fn));
+        }
+        // the field into the file, under its own name
+        status save_mas(failure& f, const psum_obj_field_desc* d, const char* path) {
+            status code = PSUM_OK;
+            const bool found = find_any_field(d->name, [&](auto& fld, auto) {
+                try {
+                    serialization::mas_file fp(path, serialization::mas_file::replaceMode);
+                    save(fp, d->name, fld);
+                } catch (const std::exception&) {
+                    code = f.report(PSUM_ERR_IO, std::string("the file '") + path + "': the file cannot be written");
+                }
+            });
+            return found ? code : report(f, PSUM_ERR_NOT_FOUND, d->name);
+        }
+        status load_mas(failure& f, const psum_obj_field_desc* d, const char* path) {
+            status code = PSUM_OK;
+            const bool found = find_any_field(d->name, [&](auto& fld, auto) {
+                bool replacing = false;
+                try {
+                    serialization::mas_file fp(path, serialization::mas_file::quickMode);   // a missing file is refused here
+                    replacing = true;   // the file is open: a failure from here on may leave it damaged
+                    load(fp, d->name, fld);
+                } catch (const std::exception&) {
+                    const std::string unreadable = std::string("the file '") + path + "': the file cannot be read";
+                    code = f.report(PSUM_ERR_IO, unreadable + (replacing ? std::string("; the data of the field '") + d->name + "' may be damaged" : ""));
+                    return;
+                }
+                using Protocol = desc_family_protocol<psum_obj_field_desc, family>;
+                psum_obj_field_desc real{};
+                Protocol::extract(fld, real);
+                const equality verdict = Protocol::equal(real, *d);
+                if (verdict != equality::same)
+                    code = report(f, verdict == equality::type_diff ? PSUM_ERR_CONFLICT_TYPE : PSUM_ERR_CONFLICT_VALUE, d->name);
+            });
+            return found ? code : report(f, PSUM_ERR_NOT_FOUND, d->name);
+        }
+        // the field as a plot file, the way the library writes it (a file it cannot open, it only complains about)
+        status plot(failure& f, const char* name, const char* path, const char* variable_names, double time) {
+            const std::string unwritable = std::string("the file '") + path + "': the file cannot be written";
+            status code = PSUM_OK;
+            const bool found = find_any_field(name, [&](auto& fld, auto) {
+                std::ofstream probe(path);
+                if (!probe) { code = f.report(PSUM_ERR_IO, unwritable); return; }
+                try {
+                    fld.plot(path, variable_names && *variable_names ? variable_names : "_not_defined_", time);
+                } catch (const std::exception&) {
+                    code = f.report(PSUM_ERR_IO, unwritable);
+                }
+            });
+            return found ? code : report(f, PSUM_ERR_NOT_FOUND, name);
         }
         template <typename F>
         bool find_any_field(const char* name, F&& fn) const {

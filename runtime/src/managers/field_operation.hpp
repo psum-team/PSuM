@@ -15,8 +15,8 @@
 // that difference lives here and nowhere else.
 
 #include <psum/psum.hpp>
-#include "field_manager.hpp"
-#include "macros.h"
+#include "managers/field_manager.hpp"
+#include "psum_runtime/macros.h"
 #include <array>
 #include <utility>
 
@@ -135,18 +135,14 @@ namespace psum_runtime {
         }
 
         // deposited charge -> density: multiplies by scale / cell measure.
-        status deposit_to_density(failure& fail, const char* name, int axisymmetric, double scale) {
-            if (!name) return null_argument(fail, "name");
-            failure first;                     // the first side's word is kept apart: a miss there is no failure of this call
-            status r = fields_.dispatch_field(name, first, [&](auto& fld) {
-                using F = std::remove_cvref_t<decltype(fld)>;
-                return density_one<F, true>(fld, axisymmetric, scale);
-            });
-            if (r != PSUM_ERR_NOT_FOUND) { fail = std::move(first); return r; }   // not a device field -> try the host side
-            return fields_.dispatch_host_field(name, fail, [&](auto& fld) {
-                using F = std::remove_cvref_t<decltype(fld)>;
-                return density_one<F, false>(fld, axisymmetric, scale);
-            });
+        status deposit_to_density(failure& fail, const char* name, int axisymmetric, int half_at_boundary, double scale) {
+            return either(fail,
+                [&](failure& f) { return fields_.dispatch_field(name, f, [&](auto& fld) -> status {
+                    using F = std::remove_cvref_t<decltype(fld)>;
+                    return density_one<F, true>(fld, axisymmetric, half_at_boundary, scale); }); },
+                [&](failure& f) { return fields_.dispatch_host_field(name, f, [&](auto& fld) -> status {
+                    using F = std::remove_cvref_t<decltype(fld)>;
+                    return density_one<F, false>(fld, axisymmetric, half_at_boundary, scale); }); });
         }
 
         // in-place += value on every node (the canonical use is adding
@@ -182,44 +178,58 @@ namespace psum_runtime {
             }
         }
 
+        template <typename Grid>
+        static double node_measure(const Grid& g, bool axisymmetric, bool half_at_boundary, size_t index) {
+            constexpr int Dim = Grid::Dimension;
+            const auto n = g.i2n(index).indices;
+            bool edge[Dim] = {}, far[Dim] = {};
+            int on_boundary = 0;
+            [&]<int... D>(std::integer_sequence<int, D...>) {
+                ((far[D] = n[D] == g.template numCells<D>(),
+                  edge[D] = half_at_boundary && (n[D] == 0 || far[D]),
+                  on_boundary += int(edge[D])), ...);
+            }(std::make_integer_sequence<int, Dim>{});
+            if (!axisymmetric) {
+                double measure = 1.0;
+                [&]<int... D>(std::integer_sequence<int, D...>) {
+                    ((measure *= g.template del<D>()), ...);
+                }(std::make_integer_sequence<int, Dim>{});
+                return measure / double(1 << on_boundary);
+            }
+            if constexpr (Dim == 2) {
+                const double h = 0.5 * g.template del<1>(), r = g.template lowerBound<1>() + n[1] * g.template del<1>();
+                const double r1 = r - h > g.template lowerBound<1>() ? r - h : g.template lowerBound<1>();
+                const double r2 = r + h < g.template upperBound<1>() ? r + h : g.template upperBound<1>();
+                return g.template del<0>() * (edge[0] ? 0.5 : 1.0) * M_PI * (r2 - r1) * (r2 + r1);
+            }
+            return 0.0;   // not reached: the axisymmetric density of a field that is not 2d is refused before this
+        }
+
         template <typename FieldT, bool OnDevice>
-        static status density_one(FieldT& fld, int axisymmetric, double scale) {
+        static status density_one(FieldT& fld, bool axisymmetric, bool half_at_boundary, double scale) {
             if constexpr (FieldT::QuantitySize != 1) {
                 return PSUM_ERR_ARG;   // non-scalar fields cannot hold a density
             } else {
-                if (axisymmetric && FieldT::Dimension != 2) return PSUM_ERR_ARG;   // the axisymmetric density needs a 2d field
+                constexpr int Dim = FieldT::Dimension;
+                if (axisymmetric && Dim != 2) return PSUM_ERR_ARG;   // the axisymmetric density needs a 2d field
                 auto& g = fld.getGrid();
-                if constexpr (FieldT::Dimension == 1) {
-                    density_scale_uniform<FieldT, OnDevice>(fld, scale / g.template del<0>());
-                } else if constexpr (FieldT::Dimension == 2) {
-                    if (axisymmetric) {
-                        const double d0 = g.template del<0>(), d1 = g.template del<1>();
-                        if constexpr (OnDevice) {
-                            fld.for_each([d0, d1, scale](sycl::handler& h) {
-                                return [d0, d1, scale](size_t, typename FieldT::Value& v,
-                                                       const auto& pos) {
-                                    const double r1 = pos[1] > 0.5 * d1 ? pos[1] - 0.5 * d1 : 0.0;
-                                    const double r2 = pos[1] + 0.5 * d1;
-                                    v = typename FieldT::Scalar(
-                                        double(v) * scale / (d0 * M_PI * (r2 * r2 - r1 * r1)));
-                                };
-                            });
-                        } else {
-                            fld.for_each([d0, d1, scale](size_t, typename FieldT::Value& v,
-                                                         const auto& pos) {
-                                const double r1 = pos[1] > 0.5 * d1 ? pos[1] - 0.5 * d1 : 0.0;
-                                const double r2 = pos[1] + 0.5 * d1;
-                                v = typename FieldT::Scalar(
-                                    double(v) * scale / (d0 * M_PI * (r2 * r2 - r1 * r1)));
-                            });
-                        }
-                    } else {
-                        density_scale_uniform<FieldT, OnDevice>(
-                            fld, scale / (g.template del<0>() * g.template del<1>()));
-                    }
+                if (!axisymmetric && !half_at_boundary) {            // one measure for every node
+                    if constexpr (Dim == 1) density_scale_uniform<FieldT, OnDevice>(fld, scale / g.template del<0>());
+                    else if constexpr (Dim == 2) density_scale_uniform<FieldT, OnDevice>(fld, scale / (g.template del<0>() * g.template del<1>()));
+                    else density_scale_uniform<FieldT, OnDevice>(fld, scale / (g.template del<0>() * g.template del<1>() * g.template del<2>()));
+                    return PSUM_OK;
+                }
+                const typename FieldT::Grid grid = g;   // by value: it goes into the kernel
+                if constexpr (OnDevice) {
+                    fld.for_each([grid, axisymmetric, half_at_boundary, scale](sycl::handler& h) {
+                        return [=](size_t i, typename FieldT::Value& v, const auto&) {
+                            v = typename FieldT::Scalar(double(v) * scale / node_measure(grid, axisymmetric, half_at_boundary, i));
+                        };
+                    });
                 } else {
-                    density_scale_uniform<FieldT, OnDevice>(
-                        fld, scale / (g.template del<0>() * g.template del<1>() * g.template del<2>()));
+                    fld.for_each([=](size_t i, typename FieldT::Value& v, const auto&) {
+                        v = typename FieldT::Scalar(double(v) * scale / node_measure(grid, axisymmetric, half_at_boundary, i));
+                    });
                 }
                 return PSUM_OK;
             }

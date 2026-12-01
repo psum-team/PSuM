@@ -11,10 +11,10 @@
 #include "field_solver/boundary_creator/Dirichlet.hpp"
 #include "field_solver/boundary_creator/Neumann.hpp"
 #include "field_solver/boundary_creator/Robin.hpp"
-#include "poisson_body.hpp"
-#include "status.hpp"
-#include "macros.h"
-#include "failure.hpp"
+#include "poisson/poisson_body.hpp"
+#include "psum_runtime/status.hpp"
+#include "psum_runtime/macros.h"
+#include "engine/failure.hpp"
 #include <algorithm>
 #include <cmath>
 #include <functional>

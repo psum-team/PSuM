@@ -2,9 +2,9 @@
 #define PSUM_RUNTIME_GRID_MANAGER_HPP
 
 #include <psum/psum.hpp>
-#include "family_manager.hpp"
-#include "families.hpp"
-#include "desc/grid_desc.hpp"
+#include "engine/family_manager.hpp"
+#include "engine/families.hpp"
+#include "psum_runtime/desc/grid_desc.hpp"
 #include <cstddef>
 #include <string>
 #include <vector>
