@@ -145,6 +145,96 @@ namespace psum_runtime {
                     return density_one<F, false>(fld, axisymmetric, half_at_boundary, scale); }); });
         }
 
+        // ---- the field as one block: nodes in C order (the last axis fastest), quantity_size values each ----
+        status block_get(failure& fail, const char* name, double* out) {
+            return either(fail,
+                [&](failure& f) { return fields_.dispatch_field(name, f, [&](auto& fld) -> status { write_block(fld, out); return PSUM_OK; }); },
+                [&](failure& f) { return fields_.dispatch_host_field(name, f, [&](auto& fld) -> status { write_block(fld, out); return PSUM_OK; }); });
+        }
+        status block_set(failure& fail, const char* name, const double* in) {
+            return either(fail,
+                [&](failure& f) { return fields_.dispatch_field(name, f, [&](auto& fld) -> status { read_block(fld, in); return PSUM_OK; }); },
+                [&](failure& f) { return fields_.dispatch_host_field(name, f, [&](auto& fld) -> status { read_block(fld, in); return PSUM_OK; }); });
+        }
+        status fill_vector(failure& fail, const char* name, const double* values) {
+            return either(fail,
+                [&](failure& f) { return fields_.dispatch_field(name, f, [&](auto& fld) -> status { fill_each(fld, values); return PSUM_OK; }); },
+                [&](failure& f) { return fields_.dispatch_host_field(name, f, [&](auto& fld) -> status { fill_each(fld, values); return PSUM_OK; }); });
+        }
+        status reduce(failure& fail, const char* name, int op, double* out) {
+            return either(fail,
+                [&](failure& f) { return fields_.dispatch_field(name, f, [&](auto& fld) -> status { reduce_block(fld, op, out); return PSUM_OK; }); },
+                [&](failure& f) { return fields_.dispatch_host_field(name, f, [&](auto& fld) -> status { reduce_block(fld, op, out); return PSUM_OK; }); });
+        }
+        status integral(failure& fail, const char* name, int axisymmetric, int half_at_boundary, double* out) {
+            return either(fail,
+                [&](failure& f) { return fields_.dispatch_field(name, f, [&](auto& fld) -> status { return integral_block(fld, axisymmetric, half_at_boundary, out); }); },
+                [&](failure& f) { return fields_.dispatch_host_field(name, f, [&](auto& fld) -> status { return integral_block(fld, axisymmetric, half_at_boundary, out); }); });
+        }
+
+        template <typename V>
+        static double value_at(const V& v, int c) {
+            if constexpr (std::is_arithmetic_v<V>) return double(v);
+            else return double(v[c]);
+        }
+        // the content as the host reads it (a copy where the field lies on the device)
+        template <typename F>
+        static void write_block(F& f, double* out) {
+            const auto hs = host_view(f);
+            for (size_t k = 0; k < f.size(); k++)
+                for (int c = 0; c < F::QuantitySize; c++) out[k * F::QuantitySize + c] = value_at(hs[k], c);
+        }
+        template <typename F>
+        static void read_block(F& f, const double* in) {
+            using V = typename F::Value;
+            using S = typename F::Scalar;
+            const auto put = [in](size_t k, V& v) {
+                if constexpr (F::QuantitySize == 1) v = S(in[k]);
+                else for (int c = 0; c < F::QuantitySize; c++) v[c] = S(in[k * F::QuantitySize + c]);
+            };
+            if constexpr (is_host_field<F>::value) {
+                for (size_t k = 0; k < f.size(); k++) put(k, f.data()[k]);
+            } else {
+                std::vector<V> host(f.size());
+                for (size_t k = 0; k < host.size(); k++) put(k, host[k]);
+                f.copy(host);
+            }
+        }
+        template <typename F>
+        static void fill_each(F& f, const double* values) {
+            using S = typename F::Scalar;
+            typename F::Value v{};
+            if constexpr (F::QuantitySize == 1) v = S(values[0]);
+            else for (int c = 0; c < F::QuantitySize; c++) v[c] = S(values[c]);
+            f.setConstant(v);
+        }
+        template <typename F>
+        static void reduce_block(F& f, int op, double* out) {
+            const auto hs = host_view(f);
+            for (int c = 0; c < F::QuantitySize; c++) {
+                double acc = value_at(hs[0], c);
+                for (size_t k = 1; k < f.size(); k++) {
+                    const double x = value_at(hs[k], c);
+                    if (op == PSUM_REDUCE_SUM) acc += x;
+                    else if (op == PSUM_REDUCE_MAX) acc = acc < x ? x : acc;
+                    else acc = acc > x ? x : acc;
+                }
+                out[c] = acc;
+            }
+        }
+        template <typename F>
+        static status integral_block(F& f, bool axisymmetric, bool half_at_boundary, double* out) {
+            if (axisymmetric && F::Dimension != 2) return PSUM_ERR_ARG;   // the axisymmetric measure needs a 2d field
+            const auto hs = host_view(f);
+            const auto& grid = f.getGrid();
+            for (int c = 0; c < F::QuantitySize; c++) out[c] = 0.0;
+            for (size_t k = 0; k < f.size(); k++) {
+                const double measure = node_measure(grid, axisymmetric, half_at_boundary, k);
+                for (int c = 0; c < F::QuantitySize; c++) out[c] += value_at(hs[k], c) * measure;
+            }
+            return PSUM_OK;
+        }
+
         // in-place += value on every node (the canonical use is adding
         // the neutralizing background charge after a density pass)
         status add_field(failure& fail, const char* name, double value) {

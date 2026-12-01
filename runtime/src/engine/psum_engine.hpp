@@ -150,6 +150,33 @@ namespace psum_runtime {
             return judged(d, [&] { return field_operation_.deposit_to_density(fail_, d->name, geometry == PSUM_GEOMETRY_AXISYMMETRIC, boundary == PSUM_BOUNDARY_HALF_VOLUME, scale); });
         }
 
+        // the field as one block (nodes x quantity_size doubles, nodes in C order)
+        int field_get_block(const psum_obj_field_desc* d, double* out) {
+            if (!out) return null_argument("out");
+            return judged(d, [&] { return field_operation_.block_get(fail_, d->name, out); });
+        }
+        int field_set_block(const psum_obj_field_desc* d, const double* in) {
+            if (!in) return null_argument("in");
+            return judged(d, [&] { return field_operation_.block_set(fail_, d->name, in); });
+        }
+        int field_fill_vector(const psum_obj_field_desc* d, const double* values) {
+            if (!values) return null_argument("values");
+            return judged(d, [&] { return field_operation_.fill_vector(fail_, d->name, values); });
+        }
+        int field_reduce(const psum_obj_field_desc* d, int op, double* out) {
+            if (op != PSUM_REDUCE_SUM && op != PSUM_REDUCE_MAX && op != PSUM_REDUCE_MIN)
+                return fail_.report(PSUM_ERR_ARG, "op has to be a PSUM_REDUCE_* kind");
+            if (!out) return null_argument("out");
+            return judged(d, [&] { return field_operation_.reduce(fail_, d->name, op, out); });
+        }
+        int field_integral(const psum_obj_field_desc* d, int geometry, int boundary, double* out) {
+            if ((geometry != PSUM_GEOMETRY_CARTESIAN && geometry != PSUM_GEOMETRY_AXISYMMETRIC)
+                || (boundary != PSUM_BOUNDARY_FULL_VOLUME && boundary != PSUM_BOUNDARY_HALF_VOLUME))
+                return fail_.report(PSUM_ERR_ARG, "geometry has to be a PSUM_GEOMETRY_* kind and boundary a PSUM_BOUNDARY_* kind");
+            if (!out) return null_argument("out");
+            return judged(d, [&] { return field_operation_.integral(fail_, d->name, geometry == PSUM_GEOMETRY_AXISYMMETRIC, boundary == PSUM_BOUNDARY_HALF_VOLUME, out); });
+        }
+
         // ---------- poisson solve ----------
         int poisson_init(const psum_opt_poisson_desc& p) {
             if (!p.bc_kinds || !p.grid) return null_argument("bc_kinds or grid");
