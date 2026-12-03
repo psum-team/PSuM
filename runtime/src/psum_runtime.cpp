@@ -114,6 +114,26 @@ int psum_engine_deposit_to_density(psum_engine_t engine, const psum_obj_field_de
     return PSUM_ENG.checked([&] { return PSUM_ENG.deposit_to_density(field, geometry, boundary, scale); });
 }
 
+int psum_engine_particle_boundary_init(psum_engine_t engine, const psum_opt_material_set_desc* set) {
+    if (!engine) return PSUM_ERR_ARG;
+    return PSUM_ENG.checked([&] { return PSUM_ENG.material_init(set); });
+}
+
+int psum_engine_population_register(psum_engine_t engine, const psum_obj_species_desc* species, const int* populations, int count) {
+    if (!engine) return PSUM_ERR_ARG;
+    return PSUM_ENG.checked([&] { return PSUM_ENG.population_register(species, populations, count); });
+}
+
+int psum_engine_material_collected_get(psum_engine_t engine, int kind, int population, psum_material_collected* out) {
+    if (!engine) return PSUM_ERR_ARG;
+    return PSUM_ENG.checked([&] { return PSUM_ENG.material_collected_get(kind, population, out); });
+}
+
+int psum_engine_material_collected_reset(psum_engine_t engine, int kind, int population) {
+    if (!engine) return PSUM_ERR_ARG;
+    return PSUM_ENG.checked([&] { return PSUM_ENG.material_collected_reset(kind, population); });
+}
+
 int psum_engine_species_save_mas(psum_engine_t engine, const psum_obj_species_desc* species, const char* file) {
     if (!engine) return PSUM_ERR_ARG;
     if (!species || !file) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("species or file"); });

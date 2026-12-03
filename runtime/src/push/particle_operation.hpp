@@ -290,6 +290,24 @@ namespace psum_runtime {
             particle_operation_detail::position_update<PosDim>(v, x, dt);
         }
 
+        // ---------- with the particle boundaries ----------
+        // where a particle is, as three doubles (the third of a 2d particle is nought)
+        template <typename Particle>
+        std::array<double, 3> where(const Particle& p) {
+            const auto& x = psum::tag::get<pt::position>(p);
+            using particle_operation_detail::at;
+            if constexpr (particle_operation_detail::pos_dim<decltype(x)> == 3) return {at(x, 0), at(x, 1), at(x, 2)};
+            else return {at(x, 0), at(x, 1), 0.0};
+        }
+
+        // after a particle's move: the router deals it with what it met on its way from `from`. True when a
+        // surface took it: the particle is no longer one of its species. False when it met nothing, or was
+        // turned back where it stands: it goes on as any other
+        template <typename Validator, typename RouterAcc, typename Particle>
+        bool taken(const RouterAcc& router, const std::array<double, 3>& from, Particle& p) {
+            const std::array<double, 3> to = where(p);
+            return router.deal(from[0], from[1], from[2], to[0], to[1], to[2], p) && !Validator::is_valid(p);
+        }
 
         // w lands on the nodes around x with the B-spline shape function of the
         // strategy order; accumulation semantics (add_back), no implicit zeroing

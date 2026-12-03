@@ -37,6 +37,13 @@ enum { PSUM_REDUCE_SUM = 0, PSUM_REDUCE_MAX = 1, PSUM_REDUCE_MIN = 2 };
  * vertical line meets it */
 enum { PSUM_BODY_SLICE = 0, PSUM_BODY_PROJECT = 1 };
 
+enum { PSUM_MATERIAL_CONDUCTOR = 0, PSUM_MATERIAL_DIELECTRIC = 1, PSUM_MATERIAL_DOWNSTREAM = 2,
+       PSUM_MATERIAL_COUNT = 3, PSUM_MATERIAL_TRANSPARENT_COUNT = 4, PSUM_N_MATERIAL = 5 };
+/* what a species is for material set */
+enum { PSUM_POPULATION_ELECTRON = 0, PSUM_POPULATION_ION = 1, PSUM_POPULATION_ATOM = 2, PSUM_N_POPULATION = 3 };
+/* how an atom leaves a wall */
+enum { PSUM_DIFFUSE_KEEP_SPEED = 0, PSUM_DIFFUSE_WALL_TEMPERATURE = 1 };
+
 /* The universe of a build is configured by compile-time definitions; a definition given on the
  * compiler's command line wins, otherwise the default here applies. */
 #ifndef PSUM_POS_SCALAR
