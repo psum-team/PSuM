@@ -193,8 +193,20 @@ for rule in "${RULES[@]}"; do
     done
 
     for l in $L; do
-        echo "export LIBRARY_PATH=$l:\$LIBRARY_PATH" >> "$ENV_FILE"
-        echo "export LD_LIBRARY_PATH=$l:\$LD_LIBRARY_PATH" >> "$ENV_FILE"
+        # System-default library directories are always searched by ld.so;
+        # exporting them in LD_LIBRARY_PATH can shadow platform-specific driver
+        # libraries (e.g. WSL2's /usr/lib/wsl/lib/libcuda.so.1 behind Ubuntu's
+        # packaged stub in /usr/lib/x86_64-linux-gnu). Skip them for the runtime
+        # loader, but keep LIBRARY_PATH so the link editor still finds them.
+        case "$l" in
+            /usr/lib|/usr/lib64|/usr/lib/x86_64-linux-gnu|/lib|/lib64|/lib/x86_64-linux-gnu)
+                echo "export LIBRARY_PATH=$l:\$LIBRARY_PATH" >> "$ENV_FILE"
+                ;;
+            *)
+                echo "export LIBRARY_PATH=$l:\$LIBRARY_PATH" >> "$ENV_FILE"
+                echo "export LD_LIBRARY_PATH=$l:\$LD_LIBRARY_PATH" >> "$ENV_FILE"
+                ;;
+        esac
     done
 
     echo "" >> "$ENV_FILE"
