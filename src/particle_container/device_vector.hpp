@@ -266,8 +266,26 @@ namespace particle_container {
             }).wait();
         }
 
+        // Copy host data into this vector. The existing allocation is reused
+        // and reallocated only when the current capacity is too small, so hot
+        // loops pay no per-call device allocation.
         void copy(const std::vector<T>& host_vec) {
-            *this = device_vector(q_, host_vec);
+            if_overflow();
+            if (host_vec.empty()) {
+                set_size_(0);
+                return;
+            }
+            if (host_vec.size() > capacity_)
+                reserve(std::max(host_vec.size(), capacity_ * 2));
+            if constexpr (!std::is_same_v<T, bool>) {
+                q_.memcpy(data_, host_vec.data(), host_vec.size() * sizeof(T)).wait();
+            } else {
+                std::unique_ptr<bool[]> raw(new bool[host_vec.size()]);
+                for (size_t i = 0; i < host_vec.size(); ++i)
+                    raw[i] = host_vec[i];
+                q_.memcpy(data_, raw.get(), host_vec.size() * sizeof(bool)).wait();
+            }
+            set_size_(host_vec.size());
         }
 
     private:
