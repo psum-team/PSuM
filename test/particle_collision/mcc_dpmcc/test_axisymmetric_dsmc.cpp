@@ -37,9 +37,9 @@ struct nitrogen_elastic : deferred_pairing_collision_tag {
     using incident_species_tag = species_tags::Nitrogen;
     using background_species_tag = incident_species_tag;
 
-    // The faster molecule issues the request. The slower one supplies the partner.
-    static double request_probability(const Particle& p, const auto&) {
-        return get<property::velocity>(p).x() == 2 ? 1.0 : 0.0;
+    // The fixture seeds select one requester in each two-molecule cell.
+    static double request_probability(const auto&) {
+        return 0.5;
     }
 
     static double pair_collision_cross_section(const auto&, const auto&) { return 1.0; }
@@ -87,7 +87,7 @@ int main() {
     Density density(q, grid);
     density.for_each([](sycl::handler&) {
         return [](size_t, double& value, const auto& location) {
-            value = location[1] < 2.0 ? 16.0 : 0.0;
+            value = location[1] < 2.0 ? 8.0 : 0.0;
         };
     });
 
@@ -96,7 +96,7 @@ int main() {
         // Each pair shares an annulus but differs in azimuth. Neither Cartesian
         // transverse component can stand in for the radius.
         initial.emplace_back(Eigen::Vector3d(-2.75, 0, -radius), Eigen::Vector3d(2, 0, 0), 12345u, 0u, 0u);
-        initial.emplace_back(Eigen::Vector3d(-2.75, -radius, 0), Eigen::Vector3d(1, 0, 0), 54321u, 0u, 0u);
+        initial.emplace_back(Eigen::Vector3d(-2.75, -radius, 0), Eigen::Vector3d(1, 0, 0), 1000u, 0u, 0u);
     }
     particles.insert<false>(initial);
 

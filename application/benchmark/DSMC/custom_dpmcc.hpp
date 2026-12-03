@@ -11,7 +11,7 @@ struct N2_dsmc_model {
     using species_in_model = std::tuple<N2_tag>;
 
     struct col_N2_to_N2_vhs : psum::particle_collision::deferred_pairing_collision_tag {
-        static double request_probability(const auto&,const auto&) {
+        static double request_probability(const auto&) {
             return 0.1;
         }
         using incident_species_tag = N2_tag;

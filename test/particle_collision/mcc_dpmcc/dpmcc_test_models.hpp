@@ -54,8 +54,8 @@ double unit_rate_cross_section(const auto& pair,double rate=1) {
     return g>0?rate/g:0;
 }
 struct electron_xenon_pair : electron_xenon_tags,deferred_pairing_collision_tag {
-    static double request_probability(const auto& p,const auto&) {
-        return get<velocity>(p).squaredNorm()>0?1.0:0.0;
+    static double request_probability(const auto&) {
+        return 1.0;
     }
 };
 struct pair_reaction : electron_xenon_pair,reaction_collision_tag {};
@@ -124,7 +124,27 @@ template<class SpeciesTag>
 struct same_species_pair : deferred_pairing_collision_tag {
     using incident_species_tag = SpeciesTag;
     using background_species_tag = SpeciesTag;
-    static double request_probability(const auto&,const auto&) { return 0; }
+    static double request_probability(const auto&) { return 0; }
     static double pair_collision_cross_section(const auto&,const auto&) { return 0; }
     static void pair_collide(auto&,const auto&) {}
 };
+
+// Exercise an explicitly staged batch without generating a second set of requests.
+template<class Model, class Background, class Context>
+void execute_queued_pairs(Context& ctx, double dt) {
+    auto& bg = ctx.template get<Background>();
+    if constexpr (requires { bg.prepare_incident_marks(size_t{}); }) {
+        const auto& grid = bg.particle_counts.getGrid();
+        std::vector<uint32_t> counts(bg.particle_counts.size());
+        for (const auto& p : bg.get_group().get_content().to_host()) {
+            const auto pos = psum::particle_collision::foundation::projected_position<2,Background>(get<position>(p));
+            if (ParticleGroup::validator::is_valid(p) && grid.inGrid(pos))
+                ++counts[grid.c2i(grid.nC(pos))];
+        }
+        bg.particle_counts.copy(counts);
+    }
+    psum::particle_collision::foundation::collision_step_context<Context> step{ctx, dt};
+    psum::particle_collision::foundation::execute_background_batch<Background>(
+        step, static_cast<typename Model::collision_types_tuple*>(nullptr));
+    flush_product_buffers<typename Model::species_tuple>(ctx);
+}

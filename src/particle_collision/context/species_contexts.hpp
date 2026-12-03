@@ -5,7 +5,7 @@
 #include <tuple>
 #include <type_traits>
 #include <unordered_set>
-#include "species_context.hpp"
+#include "../pairing_engine.hpp"
 
 namespace psum::particle_collision {
 
@@ -14,10 +14,24 @@ template<class Model>
 using species_model_types=collision_model_types<typename Model::collision_types_tuple>;
 
 template<class Tag,class Model,class ParticleGroupType,class DensityFieldType>
-using species_resource=species_context<ParticleGroupType,DensityFieldType,
+using base_species_resource=species_context<ParticleGroupType,DensityFieldType,
     (tag::foundation::index_in_tuple<Tag,typename species_model_types<Model>::product_tuple>::value >= 0),
     (tag::foundation::index_in_tuple<Tag,typename species_model_types<Model>::background_tuple>::value >= 0),
     species_model_types<Model>::template has_same_species_dpmcc<Tag>>;
+
+template<class Tag,class Model,class Group,class Field>
+struct pairing_species_resource : base_species_resource<Tag,Model,Group,Field> {
+    using base=base_species_resource<Tag,Model,Group,Field>;
+    using grid_type=std::remove_cvref_t<decltype(std::declval<Field&>().getGrid())>;
+    pairing_engine<Group,grid_type,Tag> engine;
+
+    explicit pairing_species_resource(const auto& binding)
+        :base(binding),engine(this->group->get_content().get_queue(),this->density->getGrid()) {}
+};
+
+template<class Tag,class Model,class Group,class Field>
+using species_resource=std::conditional_t<species_model_types<Model>::template has_dpmcc_background<Tag>,
+    pairing_species_resource<Tag,Model,Group,Field>,base_species_resource<Tag,Model,Group,Field>>;
 
 template<class Model,class ParticleGroupType,class DensityFieldType,class... Tags>
 auto species_storage_for(std::tuple<Tags...>*) -> tagged_context<

@@ -23,7 +23,8 @@ def blocks(path):
 
 
 def same_requests(a, b):
-    for field in ('block', 'channel', 'trials', 'requests', 'capacity_pairs', 'pairs', 'expected_cross', 'dt'):
+    capacity = 'uniform_capacity_pairs' if 'uniform_capacity_pairs' in a.dtype.names else 'capacity_pairs'
+    for field in ('block', 'channel', 'trials', 'requests', capacity, 'expected_cross', 'dt'):
         np.testing.assert_array_equal(a[field], b[field])
 
 

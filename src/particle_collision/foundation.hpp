@@ -106,7 +106,7 @@ namespace foundation {
     };
     template<class CollisionType,class PayloadType,class ContextAcc>
     concept dpmcc_collision=collision_channel<CollisionType> && requires(PayloadType& pair,const ContextAcc& ctx) {
-        {CollisionType::request_probability(*pair.first,ctx)} -> std::same_as<double>;
+        {CollisionType::request_probability(ctx)} -> std::same_as<double>;
         {CollisionType::pair_collision_cross_section(pair,ctx)} -> std::same_as<double>;
         {CollisionType::pair_collide(pair,ctx)} -> std::same_as<void>;
     };
@@ -123,6 +123,9 @@ namespace foundation {
             "collision types must be unique");
         using incident_tuple=typename unique_tuple<std::tuple<incident_species_of<CollisionTypes>...>>::type;
         using background_tuple=typename unique_tuple<std::tuple<background_species_of<CollisionTypes>...>>::type;
+        template<class Tag>
+        static constexpr bool has_dpmcc_background=((std::is_base_of_v<deferred_pairing_collision_tag,CollisionTypes>
+            && std::is_same_v<Tag,background_species_of<CollisionTypes>>) || ...);
         template<class Tag>
         static constexpr bool has_same_species_dpmcc=((
             std::is_base_of_v<deferred_pairing_collision_tag,CollisionTypes> &&

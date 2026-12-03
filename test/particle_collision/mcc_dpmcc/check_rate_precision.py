@@ -21,10 +21,13 @@ def check(root, output):
             directory = root / (folder+suffix)
             for layout in ('ordered', 'shuffled'):
                 blocks = np.genfromtxt(directory / f'{prefix}-2-{layout}-blocks.csv', names=True, delimiter=',')
+                capacity = 'uniform_capacity_pairs' if 'uniform_capacity_pairs' in blocks.dtype.names else 'capacity_pairs'
+                if not np.allclose(blocks[capacity][::2]+blocks[capacity][1::2], blocks['pairs'][::2]+blocks['pairs'][1::2]):
+                    raise ValueError(f'Inconsistent total pair count: {backend} {layout}')
                 for c in (0, 1):
                     b = blocks[blocks['channel'] == c]
                     if not (np.array_equal(b['block'], np.arange(20)) and np.all(b['trials'] == 1000)
-                            and np.all(b['dt'] == 1e-8) and np.all(b['capacity_pairs'] == b['pairs'])
+                            and np.all(b['dt'] == 1e-8) and np.all(b['requests'] >= b['pairs'])
                             and np.all(b['hits'] <= b['cross']) and np.all(b['cross'] <= b['pairs'])):
                         raise ValueError(f'Incomplete or inconsistent block data: {backend} {layout} {c}')
                     expected = cells * (n/2)**2 * density/n * sigma/2 * speed * b['dt'] * b['trials']

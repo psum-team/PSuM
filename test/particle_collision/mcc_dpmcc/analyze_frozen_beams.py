@@ -36,10 +36,16 @@ def expected_neighbors(n, channels, blocks, width):
         for c in range(channels):
             inc = (draws >= c*.1/channels) & (draws < (c+1)*.1/channels)
             m = inc.sum(axis=1)
-            k = np.minimum(m, left)
-            left -= k
+            if 'uniform_capacity_pairs' in blocks.dtype.names:
+                issued = n - nb
+                k = m * np.minimum(issued, nb) / np.maximum(1, issued)
+                capacity_column = 'uniform_capacity_pairs'
+            else:  # Archived channel-priority runs
+                k = np.minimum(m, left)
+                left -= k
+                capacity_column = 'capacity_pairs'
             row = blocks[(blocks['channel']==c) & (blocks['block']==block)][0]
-            assert m.sum() == row['requests'] and k.sum() == row['capacity_pairs']
+            assert m.sum() == row['requests'] and np.isclose(k.sum(), row[capacity_column])
             expected[c] += ((inc*near).sum(axis=1)*k / np.maximum(1, m*nb)).sum()
     return expected
 
@@ -58,10 +64,16 @@ def conditional_pairs(directory, prefix, n, channels, blocks, pairs):
         for c in range(channels):
             inc = (draws >= c*.1/channels) & (draws < (c+1)*.1/channels)
             m = inc.sum(axis=1)
-            k = np.minimum(m, left)
-            left -= k
+            if 'uniform_capacity_pairs' in blocks.dtype.names:
+                issued = n - nb
+                k = m * np.minimum(issued, nb) / np.maximum(1, issued)
+                capacity_column = 'uniform_capacity_pairs'
+            else:  # Archived channel-priority runs
+                k = np.minimum(m, left)
+                left -= k
+                capacity_column = 'capacity_pairs'
             row = blocks[(blocks['channel']==c) & (blocks['block']==block)][0]
-            assert m.sum() == row['requests'] and k.sum() == row['capacity_pairs']
+            assert m.sum() == row['requests'] and np.isclose(k.sum(), row[capacity_column])
             scale = k / np.maximum(1, m*nb)
             directed = inc[:,:,None] & bg[:,None,:]
             prob = (directed | directed.transpose(0,2,1)) * scale[:,None,None]
@@ -86,7 +98,11 @@ def conditional_pairs(directory, prefix, n, channels, blocks, pairs):
     return expected, variance
 
 
-def small_cell_pair_reference(n, channels, c):
+def small_cell_pair_reference(n, channels, c, shared):
+    if shared:
+        requests = np.arange(n + 1)
+        matched = np.minimum(requests, n - requests)
+        return (binom.pmf(requests, n, .1) @ matched) / (channels * math.comb(n, 2))
     # Average the channel-priority capacity over the multinomial role assignment.
     expected = 0.
     for m in range(n+1):
@@ -98,7 +114,7 @@ def small_cell_pair_reference(n, channels, c):
     return expected / math.comb(n, 2)
 
 
-def summarize_controls(directory, prefix, expected, variance, native, trials):
+def summarize_controls(directory, prefix, expected, variance, native, trials, shared):
     path = directory / (prefix+'-controls.csv')
     if not path.exists():
         return []
@@ -116,7 +132,7 @@ def summarize_controls(directory, prefix, expected, variance, native, trials):
             z = (rows['pairs']-expected[idx])/np.sqrt(variance[idx])
             # Same simultaneous uniform-pair test as the original diagnostic.
             tail = .05/(2*240)
-            lo, hi = binom.ppf([tail,1-tail],trials,small_cell_pair_reference(16,2,c))
+            lo, hi = binom.ppf([tail,1-tail],trials,small_cell_pair_reference(16,2,c,shared))
             summary.append(dict(layout=prefix.split('-')[-1],mode=mode,channel=c,
                 pairs=int(rows['pairs'].sum()),hits=int(rows['hits'].sum()),
                 rms_z=np.sqrt(np.mean(z*z)),max_abs_z=np.abs(z).max(),
@@ -133,11 +149,12 @@ def summarize(directory):
         blocks = np.genfromtxt(path, delimiter=',', names=True)
         pairs_path = path.with_name(path.name.replace('blocks', 'pairs'))
         pairs = np.atleast_1d(np.loadtxt(pairs_path, delimiter=',', skiprows=1, dtype=[(key, 'i8') for key in ('i','j','channel','trials','pairs','hits')]))
+        shared = 'uniform_capacity_pairs' in blocks.dtype.names
         assert len(blocks) == 20 * channels
         if n <= 16:
             prefix = path.name.removesuffix("-blocks.csv")
             expected, variance = conditional_pairs(directory, prefix, n, channels, blocks, pairs)
-            controls.extend(summarize_controls(directory, prefix, expected, variance, pairs, int(blocks['trials'][0])*20))
+            controls.extend(summarize_controls(directory, prefix, expected, variance, pairs, int(blocks['trials'][0])*20, shared))
         if n == 2048:
             width = n//64
             neighbors = expected_neighbors(n, channels, blocks, width)
@@ -166,7 +183,7 @@ def summarize(directory):
                 neighbor_ratio = observed / neighbors[c]
             outliers = None
             if n <= 16:
-                rate = small_cell_pair_reference(n, channels, c)
+                rate = small_cell_pair_reference(n, channels, c, shared)
                 # Each fixed pair is observed at most once per trial. Bonferroni
                 # covers all pairs and both channels of this configuration.
                 tail = .05 / (2 * channels * total_pairs)

@@ -34,7 +34,7 @@ struct Reaction : deferred_pairing_collision_tag,reaction_collision_tag {
     using background_species_tag=X;
     using consumed_species_tags=std::tuple<From>;
     using product_species_tags=std::tuple<To>;
-    static double request_probability(const auto&,const auto&) { return ProposalPercent/100.; }
+    static double request_probability(const auto&) { return ProposalPercent/100.; }
     static double pair_collision_cross_section(const auto&,const auto&) { return RatePercent/100.; }
     static void pair_collide(auto& pair,const auto& ctx) {
         ++get<events>(*pair.second)[Slot];

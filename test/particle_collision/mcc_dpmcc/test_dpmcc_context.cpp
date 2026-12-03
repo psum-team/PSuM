@@ -65,11 +65,13 @@ void test_endpoint_erasure() {
     const std::vector<particle> one{p};
     particle stationary = p;
     get<velocity>(stationary).setZero();
-    // Only slot 1 can generate a request; preserve insertion order.
-    electrons.insert<false>(std::vector<particle>{stationary,p});
+    // Slot 0 requests in an empty cell; slot 1 has the only available atom.
+    particle isolated=stationary;
+    get<position>(isolated).x()=1.5;
+    electrons.insert<false>(std::vector<particle>{isolated,p});
     atoms.insert(std::vector<particle>{stationary});
 
-    field::grid2D grid({0.,0.},{1.,1.},{1,1});
+    field::grid2D grid({0.,0.},{2.,1.},{2,1});
     Field density(q,grid);
     density.setConstant(1);
     struct binding { ParticleGroup* group; Field* density; };
@@ -131,7 +133,7 @@ struct consume_same_species : deferred_pairing_collision_tag, reaction_collision
     using consumed_species_tags = std::tuple<incident_species_tag>;
     using product_species_tags = std::tuple<>;
 
-    static double request_probability(const auto&,const auto&) { return 1; }
+    static double request_probability(const auto&) { return 1; }
     static double pair_collision_cross_section(const auto& pair,const auto&) { return unit_rate_cross_section(pair,2); }
 
     static void pair_collide(auto& pair,const auto& ctx) {
@@ -170,7 +172,7 @@ void test_same_species_erasure() {
         auto* data = particles.get_content().get_access(h).data();
         sycl::stream warnings(1024,128,h);
         h.single_task([=] {
-            typename pairing_engine<ParticleGroup,field::grid2D,species_tags::electron>::payload_type pair{data,data+1,1};
+            typename pairing_engine<ParticleGroup,field::grid2D,species_tags::electron>::payload_type pair{data,data+1};
             psum::particle_collision::foundation::execute_pair<channel,true,validator,validator>(
                 pair,ctx,warnings,[&](bool erase_first,bool erase_second) {
                     if(erase_first) slots.push_back(0);

@@ -35,31 +35,20 @@ namespace psum::particle_collision {
         };
     }
 
-    template<class CollisionType,class ParticleGroupType,class GridType>
+    template<class ParticleGroupType>
     struct collision_channel_context {
-        using engine_type=pairing_engine<ParticleGroupType,GridType,typename CollisionType::background_species_tag>;
-        using payload_type=typename engine_type::payload_type;
-        using request_buffer_type=psum::particle_container::device_vector<std::pair<uint32_t,payload_type>>;
-        using config_type=std::tuple<sycl::queue,GridType,size_t>;
+        using payload_type=foundation::pairing_request<typename ParticleGroupType::value_type>;
+        using request_buffer_type=typename payload_type::buffer;
         using acc_type=typename request_buffer_type::acc_type;
         request_buffer_type buffer;
-        engine_type engine;
-        explicit collision_channel_context(config_type c)
-            :buffer(std::get<0>(c),std::get<2>(c)),engine(std::get<0>(c),std::get<1>(c)){}
-        collision_channel_context(sycl::queue q,const GridType& grid,size_t capacity)
-            :collision_channel_context(config_type{q,grid,capacity}){}
+        collision_channel_context(sycl::queue q,size_t capacity):buffer(q,capacity){}
         acc_type get_access(sycl::handler& h){return buffer.get_access(h);}
     };
 
     // Collection layer: collision types identify their channel resources.
     template<class ModelType,class ParticleGroupType,class SpeciesContextType> class collision_channel_contexts {
         using model_types=foundation::dpmcc_model_types<typename ModelType::collision_types_tuple>;
-        template<class CollisionType> using background_resource_type=std::remove_reference_t<decltype(std::declval<SpeciesContextType&>().template get<typename CollisionType::background_species_tag>())>;
-        template<class CollisionType> using grid_type=std::remove_cvref_t<decltype(std::declval<background_resource_type<CollisionType>&>().density->getGrid())>;
-        template<class CollisionType> using channel_context_type=collision_channel_context<CollisionType,ParticleGroupType,grid_type<CollisionType>>;
-        template<class CollisionType> static grid_type<CollisionType> background_grid(SpeciesContextType& species) {
-            return species.template get<typename CollisionType::background_species_tag>().density->getGrid();
-        }
+        template<class> using channel_context_type=collision_channel_context<ParticleGroupType>;
     public:
         using tags_tuple=typename model_types::collision_types_tuple;
         using storage_type=typename foundation::map_tuple<tags_tuple,channel_context_type>::type;
@@ -76,8 +65,7 @@ namespace psum::particle_collision {
             }){}
         template<class CapacityGetter> collision_channel_contexts(sycl::queue q,SpeciesContextType& species,CapacityGetter capacity)
             :objects([&]<class... CollisionType>(std::tuple<CollisionType...>*){
-                return storage_type{typename channel_context_type<CollisionType>::config_type{
-                    q,background_grid<CollisionType>(species),
+                return storage_type{channel_context_type<CollisionType>{q,
                     capacity.template operator()<typename CollisionType::incident_species_tag>()}...};
             }(static_cast<tags_tuple*>(nullptr))) {}
         template<class CollisionType> requires(model_types::template channel_index<CollisionType> >= 0)

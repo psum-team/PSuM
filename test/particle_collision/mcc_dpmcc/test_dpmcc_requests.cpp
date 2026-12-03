@@ -3,13 +3,12 @@
 struct manual_electron_channel : deferred_pairing_collision_tag {
     using incident_species_tag=species_tags::electron;
     using background_species_tag=species_tags::Xenon;
-    static double request_probability(const auto&,const auto&) { return 0; }
+    static double request_probability(const auto&) { return 1; }
     static double pair_collision_cross_section(const auto& pair,const auto&) { return unit_rate_cross_section(pair); }
     static void pair_collide(auto& pair,const auto&) { get<velocity>(*pair.first).z()=1; }
 };
 
 struct record_grid_pair : manual_electron_channel {
-    static double request_probability(const auto&,const auto&) { return 1; }
     static void pair_collide(auto& pair,const auto&) {
         get<velocity>(*pair.first).y()=get<position>(*pair.second).x();
         ++get<velocity>(*pair.first).z();
@@ -127,7 +126,7 @@ void test_pairing_storage_growth() {
         Binding{&electrons,nullptr},Binding{&atoms,&density}};
     collision_channel_contexts<Model,ParticleGroup,decltype(species)> channels(q,species);
     context_composition ctx{species,channels};
-    // Cross the initial payload capacity, then reuse it for smaller and empty batches.
+    // Grow the request and partition storage, then reuse it for smaller and empty batches.
     for(size_t count:{size_t{1},size_t{9001},size_t{7},size_t{0}}) {
         electrons.clear();
         atoms.clear();
@@ -184,14 +183,14 @@ void test_pairing_without_random_gate_or_compensation() {
             using Request=decltype(channel.buffer)::value_type;
             std::vector<Request> requests;
             for(size_t i=0;i<request_count;++i)
-                requests.push_back({0,{electrons.get_content().data()+i,nullptr,1}});
+                requests.push_back({0,{electrons.get_content().data()+i,nullptr}});
             channel.buffer.copy(requests);
             context_composition ctx{species,channels};
             psum::random::rander random(12345);
             // Every selected incident has the same seed: this probability must reject.
             // The former M/K scaling would accept when 8 requests share 3 backgrounds.
             const double probability=accept?1.0:double(random())*0.5;
-            execute_collision_model<Model>(ctx,probability);
+            execute_queued_pairs<Model,species_tags::Xenon>(ctx,probability);
             size_t collisions=0;
             for(const auto& result:electrons.get_content().to_host())
                 collisions+=get<velocity>(result).z()==1;
@@ -245,6 +244,8 @@ void test_duplicate_species_bindings_rejected() {
 }
 
 struct sparse_reader_a : manual_electron_channel {
+    static double request_probability(const auto&) { return 0.5; }
+    static double pair_collision_cross_section(const auto& pair,const auto&) { return unit_rate_cross_section(pair,0.5); }
     static void pair_collide(auto& pair,const auto&) {
         auto& v=get<velocity>(*pair.second);
         v.y()=v.y()*10+1;
@@ -290,7 +291,7 @@ void test_sparse_exclusive_requests() {
     field::grid2D grid({0.,0.},{double(count),1.},{count,1});
     Field density(q,grid);
     density.setConstant(1);
-    // Each cell selects only the first channel that has a request.
+    // Cells 0–3 have known winners; later cells exercise competition for a single atom.
     using Model=collision_model<sparse_reader_a,sparse_reader_b,sparse_consumer>;
     struct Binding { ParticleGroup* group; Field* density; };
     species_contexts<Model,ParticleGroup,Field> species{
@@ -304,48 +305,54 @@ void test_sparse_exclusive_requests() {
     auto* e=electrons.get_content().data();
     auto* ion=ions.get_content().data();
     for(size_t i=0;i<count;++i) {
-        if(i%3==0)ra.push_back({uint32_t(i),{e+i,nullptr,1}});
-        if(i%3!=2)rb.push_back({uint32_t(i),{e+count+i,nullptr,1}});
-        rc.push_back({uint32_t(i),{ion+i,nullptr,1}});
+        if(i%3==0)ra.push_back({uint32_t(i),{e+i,nullptr}});
+        if(i%3!=2 && (i==1 || i>=4))rb.push_back({uint32_t(i),{e+count+i,nullptr}});
+        if(i==2 || i>=4)rc.push_back({uint32_t(i),{ion+i,nullptr}});
     }
     a.buffer.copy(ra);b.buffer.copy(rb);c.buffer.copy(rc);
     context_composition ctx{species,channels};
-    execute_collision_model<Model>(ctx,1);
+    execute_queued_pairs<Model,species_tags::Xenon>(ctx,1);
     const auto background_result=atoms.get_content().to_host();
+    size_t erased=0;
     for(size_t i=0;i<count;++i) {
         const auto& result=background_result[127*i+3];
-        assert(get<velocity>(result).y()==(i%3==2?0:double(i%3+1)));
-        assert(ParticleGroup::validator::is_valid(result)==(i%3!=2));
+        const double mark=get<velocity>(result).y();
+        if(ParticleGroup::validator::is_valid(result)) {
+            assert((mark==1 && i%3==0) || (mark==2 && i%3!=2 && (i==1 || i>=4)));
+        } else {
+            assert(mark==0 && (i==2 || i>=4));
+            ++erased;
+        }
     }
     for(const auto& result:ions.get_content().to_host()) assert(get<velocity>(result).z()==0);
-    assert(atoms.size()==extent-count/3 && atoms.get_invalid_indexes().size()==count/3);
+    assert(atoms.size()==extent-erased && atoms.get_invalid_indexes().size()==erased);
     assert(a.buffer.size()==0 && b.buffer.size()==0 && c.buffer.size()==0);
-    execute_collision_model<Model>(ctx,1);
-    assert(atoms.size()==extent-count/3 && atoms.get_invalid_indexes().size()==count/3);
+    execute_queued_pairs<Model,species_tags::Xenon>(ctx,1);
+    assert(atoms.size()==extent-erased && atoms.get_invalid_indexes().size()==erased);
 
-    // b left an unmatched request in cell 0. Now empty, it must not steal a partner.
-    c.buffer.copy({{0,{ion,nullptr,1}}});
-    execute_collision_model<Model>(ctx,1);
-    assert(atoms.size()==extent-count/3-1);
+    // Empty channels must not steal a partner using an old partition.
+    c.buffer.copy({{0,{ion,nullptr}}});
+    execute_queued_pairs<Model,species_tags::Xenon>(ctx,1);
+    assert(atoms.size()==extent-erased-1);
     assert(get<velocity>(ions.get_content().to_host()[0]).z()==1);
 
     // A nonempty channel can also become empty after invalid-request filtering.
-    b.buffer.copy({{1,{nullptr,nullptr,1}}});
-    c.buffer.copy({{1,{ion+1,nullptr,1}}});
-    execute_collision_model<Model>(ctx,1);
-    assert(atoms.size()==extent-count/3-2);
+    b.buffer.copy({{1,{nullptr,nullptr}}});
+    c.buffer.copy({{1,{ion+1,nullptr}}});
+    execute_queued_pairs<Model,species_tags::Xenon>(ctx,1);
+    assert(atoms.size()==extent-erased-2);
     assert(get<velocity>(ions.get_content().to_host()[1]).z()==2);
 
     // The same channel must reset its counters and resume normally on a later batch.
-    b.buffer.copy({{3,{e+count+3,nullptr,1}}});
-    execute_collision_model<Model>(ctx,1);
+    b.buffer.copy({{3,{e+count+3,nullptr}}});
+    execute_queued_pairs<Model,species_tags::Xenon>(ctx,1);
     assert(get<velocity>(atoms.get_content().to_host()[127*3+3]).y()==12);
-    assert(atoms.size()==extent-count/3-2);
+    assert(atoms.size()==extent-erased-2);
 }
 
 template<size_t Index>
 struct proposal_channel : electron_xenon_tags,deferred_pairing_collision_tag {
-    static double request_probability(const auto&,const auto& ctx) { return ctx.probabilities[Index]; }
+    static double request_probability(const auto& ctx) { return ctx.probabilities[Index]; }
     static double pair_collision_cross_section(const auto&,const auto&) { return 0.2; }
     static void pair_collide(auto&,const auto&) {}
 };
@@ -393,8 +400,8 @@ void test_explicit_request_probabilities() {
             const bool first=valid && r<probabilities[0];
             const bool second=valid && !first && r<probabilities[0]+probabilities[1];
             assert(ctx.first.size()==size_t(first) && ctx.second.size()==size_t(second));
-            if(first)assert(ctx.first[0].second.request_probability==probabilities[0]);
-            if(second)assert(ctx.second[0].second.request_probability==probabilities[1]);
+            if(first)assert(ctx.first[0].second.first==&p && !ctx.first[0].second.second);
+            if(second)assert(ctx.second[0].second.first==&p && !ctx.second[0].second.second);
         }
     }
 }
@@ -464,14 +471,14 @@ struct formula_channel : deferred_pairing_collision_tag {
     // The cross-species incident tag has no 2D projection; only the background grid needs one.
     using incident_species_tag=std::conditional_t<Same,species_tags::electron,species_tags::Helium>;
     using background_species_tag=std::conditional_t<Same,incident_species_tag,species_tags::Xenon>;
-    static double request_probability(const auto&,const auto&) { return 0.25; }
+    static double request_probability(const auto& ctx) { return ctx.probability; }
     static double pair_collision_cross_section(const auto&,const auto&) { return 0.2; }
     static void pair_collide(auto& pair,const auto&) { get<velocity>(*pair.first).z()=1; }
 };
 struct formula_context {
     Field::acc_type field_acc;
     field::cell_field2D<uint32_t>::acc_type particle_counts;
-    double dt;
+    double dt, probability;
     template<class Tag> const auto& get() const { return *this; }
 };
 struct missing_request_function : electron_xenon_tags,deferred_pairing_collision_tag {
@@ -479,7 +486,7 @@ struct missing_request_function : electron_xenon_tags,deferred_pairing_collision
     static void pair_collide(auto&,const auto&) {}
 };
 struct missing_pair_cross_section : electron_xenon_tags,deferred_pairing_collision_tag {
-    static double request_probability(const auto&,const auto&) { return 0.25; }
+    static double request_probability(const auto&) { return 0.25; }
     static void pair_collide(auto&,const auto&) {}
 };
 static_assert(psum::particle_collision::foundation::dpmcc_collision<formula_channel<false>,proposal_payload,formula_context>);
@@ -512,11 +519,11 @@ void test_pair_cross_section_probability() {
         ParticleGroup particles(q);
         particles.insert<false>(initial);
         q.submit([&](sycl::handler& h) {
-            const formula_context ctx{density.get_access(h),particle_counts.get_access(h),dt};
+            const formula_context ctx{density.get_access(h),particle_counts.get_access(h),dt,request_probability};
             auto* data=particles.get_content().data();
             sycl::stream warnings(1024,128,h);
             h.parallel_for(sycl::range<1>(count),[=](sycl::id<1> i) {
-                proposal_payload pair{data+i[0],data+count+i[0],request_probability};
+                proposal_payload pair{data+i[0],data+count+i[0]};
                 psum::particle_collision::foundation::execute_pair<formula_channel<Same>,true,
                     ParticleGroup::validator,ParticleGroup::validator>(pair,ctx,warnings,[](bool,bool){});
             });
@@ -535,9 +542,9 @@ template<bool Same,bool First>
 struct rejected_match_channel : deferred_pairing_collision_tag {
     using incident_species_tag=species_tags::electron;
     using background_species_tag=std::conditional_t<Same,incident_species_tag,species_tags::Xenon>;
-    static double request_probability(const auto&,const auto&) { return 0; }
+    static double request_probability(const auto&) { return 0.5; }
     static double pair_collision_cross_section(const auto& pair,const auto&) {
-        return unit_rate_cross_section(pair,(Same?3.0:1.0)*(First?0.25:1.0));
+        return unit_rate_cross_section(pair,(Same?1.5:0.5)*(First?0.25:1.0));
     }
     static void pair_collide(auto& pair,const auto&) { get<velocity>(*pair.first).z()=First?1:2; }
 };
@@ -573,21 +580,70 @@ void test_rejected_match_stops_channels() {
     collision_channel_contexts<Model,ParticleGroup,decltype(species)> channels(q,species);
     context_composition ctx{species,channels};
     auto* data=incident.get_content().data();
-    channels.template get<First>().buffer.copy({{0,{data,nullptr,1}}});
-    channels.template get<Second>().buffer.copy({{0,{data+1,nullptr,1}}});
-    execute_collision_model<Model>(ctx,1);
+    channels.template get<First>().buffer.copy({{0,{data,nullptr}}});
+    channels.template get<Second>().buffer.copy({{0,{data+1,nullptr}}});
+    execute_queued_pairs<Model,typename First::background_species_tag>(ctx,1);
     auto result=incident.get_content().to_host();
-    // The first claim draws and rejects p=0.25. The certain second channel gets no partner.
+    // Exactly one endpoint takes the acceptance draw, including when that draw rejects.
     psum::random::rander random(seed);
     random();
-    assert(get<random_seed>(result[0])==random.get_engine().x);
-    assert(get<random_seed>(result[1])==seed);
-    for(const auto& value:result)assert(get<velocity>(value).z()==0);
+    bool first=get<random_seed>(result[0])!=seed;
+    assert(get<random_seed>(result[0])==(first?random.get_engine().x:seed));
+    assert(get<random_seed>(result[1])==(first?seed:random.get_engine().x));
+    assert(get<velocity>(result[0]).z()==0);
+    assert(get<velocity>(result[1]).z()==(first?0:2));
     assert(channels.template get<First>().buffer.size()==0);
     assert(channels.template get<Second>().buffer.size()==0);
 }
 
+void test_request_count_batch() {
+    using Batch=psum::particle_collision::foundation::request_count_batch;
+    sycl::queue q;
+    pairing_engine<ParticleGroup,field::grid2D,species_tags::Xenon> engine(
+        q,field::grid2D({0.,0.},{1.,1.},{1,1}));
+    using Buffer=decltype(engine)::request_buffer;
+    Buffer first(q,8), second(q,8), third(q,8), fourth(q,8);
+    first.resize(3);
+    third.resize(1);
+    fourth.resize(5);
+
+    // A single counter needs no gathering kernel.
+    assert(!Batch::read(engine,std::array{&first}));
+    auto counts=Batch::read(engine,std::array{&first,&second,&third,&fourth});
+    assert(counts.has_value()==q.get_device().is_gpu());
+    if(counts) {
+        assert((*counts==std::array<size_t,4>{3,0,1,5}));
+        Buffer full(q,1);
+        q.submit([&](sycl::handler& h) {
+            auto buffer=full.get_access(h);
+            h.single_task([=] { buffer.push_back({}); buffer.push_back({}); });
+        }).wait_and_throw();
+        bool rejected=false;
+        try { (void) Batch::read(engine,std::array{&first,&second,&third,&full}); }
+        catch(const std::overflow_error&) { rejected=true; }
+        assert(rejected);
+    }
+    Batch::clear(engine,counts.has_value(),std::array{&first,&second,&third,&fourth});
+    assert(first.size()==0 && second.size()==0 && third.size()==0 && fourth.size()==0);
+    if(counts) {
+        first.resize(1);
+        assert((Batch::read(engine,std::array{&first,&second,&third,&first})==std::array<size_t,4>{1,0,0,1}));
+        Batch::clear(engine,true,std::array{&first,&second,&third,&first});
+        assert(first.size()==0);
+    }
+
+    // Separate queues retain the scalar path.
+    sycl::queue other(q.get_context(),q.get_device());
+    assert(other!=q);
+    Buffer foreign(other,8);
+    foreign.resize(1);
+    assert(!Batch::read(engine,std::array{&first,&second,&third,&foreign}));
+    Batch::clear(engine,false,std::array{&first,&second,&third,&foreign});
+    assert(foreign.size()==0);
+}
+
 int main() {
+    test_request_count_batch();
     test_rejected_match_stops_channels<false>();
     test_rejected_match_stops_channels<true>();
     test_request_cell_snapshot();

@@ -73,7 +73,6 @@ inline void increment(uint64_t* counter) {
 template<class Resource>
 struct ObservedChannel {
     decltype(Resource::buffer)& buffer;
-    decltype(Resource::engine)& engine;
     uint64_t* counters;
     double atom_count;
     double* produced{};
@@ -92,7 +91,7 @@ struct ObservedChannel {
     acc_type get_access(sycl::handler& h) { return {buffer.get_access(h),counters,atom_count,produced,live}; }
 };
 template<class R>
-auto observe(R& r,uint64_t* counters) { return ObservedChannel<R>{r.buffer,r.engine,counters,0}; }
+auto observe(R& r,uint64_t* counters) { return ObservedChannel<R>{r.buffer,counters,0}; }
 
 struct ArgonChannel : deferred_pairing_collision_tag, reaction_collision_tag, psum::tag::foundation::abstract_tag {
     using background_species_tag = Atom;
@@ -107,7 +106,7 @@ struct ArgonChannel : deferred_pairing_collision_tag, reaction_collision_tag, ps
         double scaled=sigma*(sycl::fmax(weight(*pair.first),weight(*pair.second))*count/density);
         increment(a.counters+matched);
         double g=(velocity(*pair.first)-velocity(*pair.second)).norm();
-        double probability=scaled*g*density*ctx.dt/pair.request_probability;
+        double probability=scaled*g*density*ctx.dt/Channel::request_probability(ctx);
         if constexpr(std::is_same_v<typename Channel::incident_species_tag,Atom>)
             probability*=0.5*(1.-1./count);
         if(probability>1) increment(a.counters+clipped);
@@ -134,7 +133,7 @@ struct ArgonChannel : deferred_pairing_collision_tag, reaction_collision_tag, ps
 };
 
 struct ElectronArgon : ArgonChannel {
-    static double request_probability(const auto&, const auto&) { return 0.1; }
+    static double request_probability(const auto&) { return 0.1; }
     inline static const std::string tag_name="electron-argon";
     using incident_species_tag=Electron;
     static double energy(const auto& pair) {
@@ -209,7 +208,7 @@ struct Ionization : ElectronArgon {
 };
 
 struct ArgonElastic : ArgonChannel {
-    static double request_probability(const auto&, const auto&) { return 0.05; }
+    static double request_probability(const auto&) { return 0.05; }
     inline static const std::string tag_name="argon-argon";
     using incident_species_tag=Atom;
     using consumed_species_tags=std::tuple<>;

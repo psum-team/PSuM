@@ -5,28 +5,30 @@ using PairCounts = std::array<std::array<Count,120>,2>;
 constexpr std::array names{"native","feistel-rank","feistel-ticket","shifted-rank",
                            "shifted-ticket","uniform-rank","uniform-ticket"};
 
-// Record the real per-channel payload order before the production collision body copies it.
+// Read the production partition order for this single-cell, fixed-ID diagnostic.
 template<class Model,class Context>
-void capture_order(Context& ctx,double dt) {
-    namespace pc = psum::particle_collision;
-    using Channels = typename Model::collision_types_tuple;
-    using Tag = N2_dsmc_model::N2_tag;
-    auto& species = ctx.template get<Tag>();
+Order capture_order(Context& ctx,double dt,const std::vector<Molecule>& input) {
+    namespace pc=psum::particle_collision;
+    using Channels=typename Model::collision_types_tuple;
+    auto& species=ctx.template get<N2_dsmc_model::N2_tag>();
     pc::foundation::collision_step_context<Context> step{ctx,dt};
-    auto bind = [&]<class Channel>() {
-        auto& channel = ctx.template get<Channel>();
-        if(channel.buffer.capacity()<16) channel.buffer.reserve(16);
-        return pc::bind_pairing_channel<true>(channel.engine,channel.buffer,species,[&](sycl::handler& h) {
-            auto collide = pc::foundation::pair_collision_body<Channel,true>(h,step);
-            return [=](auto& payload) {
-                get<observation>(*payload.first).address = reinterpret_cast<std::uintptr_t>(&payload);
-                collide(payload);
-            };
-        });
-    };
-    auto channels = std::tuple{bind.template operator()<Counter<0,2>>(),bind.template operator()<Counter<1,2>>()};
     pc::execute_incident_collisions<Channels>(step,dt);
-    pc::deal(species,channels);
+    Order flat{},ordered;
+    ordered.fill(-1);
+    size_t n=0;
+    auto* base=species.get_group().get_content().data();
+    psum::tag::foundation::for_each_type<Channels>([&]<class C> {
+        for(auto& request:ctx.template get<C>().buffer.to_host())
+            flat.at(n++)=get<observation>(input.at(request.second.first-base)).id;
+    });
+    pc::deal(species,pc::foundation::bind_pairing_channels<true>(step,static_cast<Channels*>(nullptr)));
+    if(n) {
+        std::array<uint32_t,16> ids{};
+        species.get_group().get_content().get_queue().memcpy(
+            ids.data(),species.engine.partition_indices(),n*sizeof(uint32_t)).wait_and_throw();
+        for(size_t i=0;i<n;++i)ordered[i]=flat.at(ids[i]);
+    }
+    return ordered;
 }
 
 struct PairOrderStudy {
@@ -36,14 +38,13 @@ struct PairOrderStudy {
     std::array<unsigned,16> first_slot{};
     std::mt19937_64 permutations{902129};
     int* state;
-    explicit PairOrderStudy(sycl::queue queue):q(queue),state(sycl::malloc_device<int>(18,q)) {
+    explicit PairOrderStudy(sycl::queue queue):q(queue),state(sycl::malloc_device<int>(17,q)) {
         if(!state) throw std::bad_alloc();
     }
     PairOrderStudy(const PairOrderStudy&) = delete;
     ~PairOrderStudy() { sycl::free(state,q); }
-    void trial(const std::vector<Molecule>& input,const std::vector<Molecule>& output) {
-        Order roles{}, ids{}, accept{}, requests{};
-        std::array<std::vector<std::pair<std::uintptr_t,int>>,2> by_channel;
+    void trial(const std::vector<Molecule>& input,const std::vector<Molecule>& output,const Order& requests) {
+        Order roles{}, ids{}, accept{}, channel{};
         const double probability=.5*(1.-1./16)*1e21*1000*n2::vhs_cross_section(1e6)*1e-8/.1;
         for(int slot=0;slot<16;++slot) {
             const auto& r=get<observation>(output[slot]);
@@ -52,22 +53,17 @@ struct PairOrderStudy {
             const double draw=rng();
             roles[slot]=draw<.05 ? 0 : draw<.1 ? 1 : -1;
             accept[r.id]=rng()<probability;
-            // For this fixed ensemble every request fits. Verify every ID and channel.
-            if(roles[slot]!=r.channel) throw std::logic_error("request/channel mismatch");
-            if(r.channel<0)continue;
-            by_channel[r.channel].emplace_back(r.address,r.id);
+            channel[r.id]=roles[slot];
+            if(r.partner<0)continue;
+            if(roles[slot]!=r.channel)throw std::logic_error("request/channel mismatch");
             if(r.accepted!=bool(accept[r.id] && ((r.id<8)!=(r.partner<8))))
                 throw std::logic_error("acceptance replay mismatch");
             add(0,r.channel,r.id,r.partner,r.accepted);
         }
-        std::array<int,2> sizes{};
-        int offset=0;
-        for(int c=0;c<2;++c) {
-            auto& list=by_channel[c];
-            std::sort(list.begin(),list.end());
-            sizes[c]=int(list.size());
-            for(auto [address,id]:list) requests[offset++]=id;
-        }
+        const int issued=std::count_if(roles.begin(),roles.end(),[](int c){return c>=0;});
+        const int offset=std::min(issued,16-issued);
+        if(std::count_if(output.begin(),output.end(),[](const auto& p){return get<observation>(p).partner>=0;})!=offset)
+            throw std::logic_error("pair count mismatch");
         auto seed=permutations();
         int shift=std::uniform_int_distribution<int>(0,15)(permutations);
         Order uniform{};
@@ -87,34 +83,30 @@ struct PairOrderStudy {
             for(int lane=0;lane<16 && rank<offset;++lane) {
                 int slot=slot_of(lane);
                 if(roles[slot]>=0)continue;
-                int i=requests[rank],j=ids[slot],c=rank<sizes[0]?0:1;
+                int i=requests[rank],j=ids[slot],c=channel[i];
                 ranked[rank]=j;
                 add(1+2*kind,c,i,j,accept[i] && ((i<8)!=(j<8)));
                 ++rank;
             }
             if(rank!=offset)throw std::logic_error("insufficient background slots");
-            // Same launch width, channel priority and load/fetch_add as selection_body.
+            // Replay one shared ticket per cell with the same launch width.
             auto* tickets=state;
-            q.fill(tickets,0,18).wait();
+            q.fill(tickets,0,17).wait();
             q.parallel_for(sycl::range<1>(16),[=](sycl::id<1> lane) {
                 int slot=slot_of(lane[0]);
                 if(roles[slot]>=0)return;
-                for(int c=0;c<2;++c) {
-                    sycl::atomic_ref<int,sycl::memory_order::relaxed,sycl::memory_scope::device,
-                        sycl::access::address_space::global_space> ticket(tickets[c]);
-                    if(!sizes[c] || ticket.load()>=sizes[c])continue;
-                    int k=ticket.fetch_add(1);
-                    if(k>=sizes[c])continue;
-                    tickets[2+(c?sizes[0]:0)+k]=1+ids[slot];
-                    return;
-                }
+                sycl::atomic_ref<int,sycl::memory_order::relaxed,sycl::memory_scope::device,
+                    sycl::access::address_space::global_space> ticket(tickets[0]);
+                if(ticket.load()>=offset)return;
+                int k=ticket.fetch_add(1);
+                if(k<offset)tickets[1+k]=1+ids[slot];
             }).wait_and_throw();
             Order partners{};
-            q.memcpy(partners.data(),tickets+2,offset*sizeof(int)).wait();
+            q.memcpy(partners.data(),tickets+1,offset*sizeof(int)).wait();
             for(int k=0;k<offset;++k) {
                 int i=requests[k],j=partners[k]-1;
                 if(j<0 || j==i)throw std::logic_error("invalid ticket mapping");
-                int c=k<sizes[0]?0:1;
+                int c=channel[i];
                 ++assigned[kind][c];
                 changed[kind][c]+=(j!=ranked[k]);
                 add(2+2*kind,c,i,j,accept[i] && ((i<8)!=(j<8)));

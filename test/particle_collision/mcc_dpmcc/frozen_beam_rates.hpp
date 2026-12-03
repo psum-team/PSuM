@@ -19,14 +19,14 @@ namespace frozen_beams {
 using namespace psum::prelude;
 using namespace psum::particle_collision;
 struct observation : tag::foundation::abstract_tag { static constexpr auto tag_name = "observation"; };
-struct Record { int id, partner, channel; bool accepted; std::uintptr_t address{}; };
+struct Record { int id, partner, channel; bool accepted; };
 using Molecule = tagged_struct<tag_bind<property::position,Eigen::Vector3d>,
     tag_bind<property::velocity,Eigen::Vector3d>, tag_bind<property::random_seed,uint32_t>,
     tag_bind<observation,Record>>;
 
 template<int C, int Channels>
 struct Counter : N2_dsmc_model::col_N2_to_N2_vhs {
-    static double request_probability(const auto&, const auto&) { return 0.1 / Channels; }
+    static double request_probability(const auto&) { return 0.1 / Channels; }
     static double pair_collision_cross_section(const auto& pair, const auto& ctx) {
         auto& r = get<observation>(*pair.first);
         r.partner = get<observation>(*pair.second).id;
@@ -76,7 +76,7 @@ void run(sycl::queue& q, int n, int trials, bool shuffled, const std::filesystem
     pairs.exceptions(std::ios::badbit|std::ios::failbit);
     if(!directory.empty()) {
         blocks.open(prefix.string()+"-blocks.csv");
-        blocks<<"block,trials,channel,requests,capacity_pairs,expected_cross,pairs,cross,hits,dt\n"<<std::setprecision(17);
+        blocks<<"block,trials,channel,requests,uniform_capacity_pairs,expected_cross,pairs,cross,hits,dt\n"<<std::setprecision(17);
     }
     std::vector<std::array<Count,Channels>> matrix;
     if(blocks.is_open() && !precision_seed) {
@@ -88,8 +88,9 @@ void run(sycl::queue& q, int n, int trials, bool shuffled, const std::filesystem
     if(controls)study.emplace(q);
     for(int block=0;block<20;++block) {
         std::mt19937 rng(precision_seed.value_or(19937)+block);
-        std::array<long long,Channels> requests{},capacity{},matched{},cross{},hits{};
-        std::array<double,Channels> expected_cross{};
+        std::array<long long,Channels> requests{},matched{},cross{},hits{};
+        std::array<double,Channels> capacity{},expected_cross{};
+        long long total_capacity=0;
         using Requests=std::array<std::array<int,2>,Channels>;
         std::vector<Requests> cell_requests(cells);
         for(int t=0;t<trials/20;++t) {
@@ -105,8 +106,9 @@ void run(sycl::queue& q, int n, int trials, bool shuffled, const std::filesystem
                 }
             }
             q.memcpy(group.get_content().data(),input.data(),n*sizeof(Molecule)).wait();
+            Order order{};
             if constexpr(Channels==2) {
-                if(study)capture_order<Model>(context,dt);
+                if(study)order=capture_order<Model>(context,dt,input);
                 else execute_collision_model<Model>(context,dt);
             } else execute_collision_model<Model>(context,dt);
             for(const auto& requested:cell_requests) {
@@ -114,15 +116,18 @@ void run(sycl::queue& q, int n, int trials, bool shuffled, const std::filesystem
                 for(const auto& channel:requested)
                     for(int beam=0;beam<2;++beam)background[beam]-=channel[beam];
                 const int bg=background[0]+background[1];
-                int left=bg;
+                const int issued=per_cell-bg;
+                const int available=std::min(issued,bg);
+                total_capacity+=available;
                 for(int c=0;c<Channels;++c) {
-                    int m=requested[c][0]+requested[c][1], k=std::min(left,m);
-                    left-=k; requests[c]+=m; capacity[c]+=k;
+                    int m=requested[c][0]+requested[c][1];
+                    double k=issued?double(available)*m/issued:0;
+                    requests[c]+=m; capacity[c]+=k;
                     if(k) expected_cross[c]+=double(k)*(requested[c][0]*background[1]+requested[c][1]*background[0])/(double(m)*bg);
                 }
             }
             const auto output=group.get_content().to_host();
-            if(study)study->trial(input,output);
+            if(study)study->trial(input,output,order);
             for(const auto& p:output) {
                 const auto r=get<observation>(p);
                 if(r.partner<0)continue;
@@ -136,8 +141,9 @@ void run(sycl::queue& q, int n, int trials, bool shuffled, const std::filesystem
                 assert(!r.accepted || (i<n/2 && j>=n/2));
             }
         }
+        assert(std::accumulate(matched.begin(),matched.end(),0LL)==total_capacity);
         for(int c=0;c<Channels;++c) {
-            assert(matched[c]==capacity[c]);
+            assert(matched[c]<=requests[c]);
             if(blocks.is_open())blocks<<block<<','<<trials/20<<','<<c<<','<<requests[c]<<','<<capacity[c]<<','<<expected_cross[c]<<','<<matched[c]<<','<<cross[c]<<','<<hits[c]<<','<<dt<<'\n';
         }
     }

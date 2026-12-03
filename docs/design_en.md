@@ -432,7 +432,7 @@ Collision contexts are organized by role under `src/particle_collision/context/`
 
 - `species_context` binds a species' particle group and required density field for either collision role. Its pairing view uses the group's current base address and slot extent.
 - `species_contexts<Model, PG, Field>` binds all species at construction in `Model::species_tuple` order and checks each remaining particle group against the first group's queue. Species used as a background by any channel require a density field. Other species only require a particle group. Declared product species receive a product buffer.
-- `collision_channel_context` owns a deferred channel's request buffer and pairing engine. `collision_channel_contexts` collects them by collision type.
+- `collision_channel_context` owns a deferred channel's request buffer. `collision_channel_contexts` collects them by collision type.
 - `tagged_context` binds resources to tags. `context_composition` combines contexts so kernels can access each resource with `ctx_acc.get<Tag>()`.
 
 Once a reaction channel is selected, its tags determine which insertion and erasure methods its callback can use.
@@ -447,7 +447,7 @@ The complete entry point is `execute_collision_model<Model>(ctx, dt)`. Its incid
 The complete collision step visits each incident species once. Each particle executes MCC before generating all DPMCC requests from its updated state. Background batches filter invalid requests and recount them before pairing, with at most two segments per batch: all same-species channels first, then all cross-species channels, waiting for each segment to finish. All products are inserted after all batches finish and become available for collisions in the next step.
 Product reservation reuses the sampling groups: channels with the same incident species, background species, and MCC/DPMCC kind belong to one group. For each product species, take the largest per-event count within each group, multiply by the initial incident population, and sum across groups plus existing buffered products. Repeated product_species_tags entries declare the maximum insertions of that species per event; tuple<Electron, Electron> declares up to two new electrons. Maxima are taken independently for each product, and MCC and DPMCC groups accumulate separately. This estimate covers normally generated requests, not manually preloaded requests. Callbacks must respect their declared limits; there is no new per-event insertion counter, and buffer overflow checks remain. Reservation counts are read lazily once per incident species before collisions and reused by product and request reservation through a local host cache. The cache is rebuilt each step and is never used for request validity filtering.
 Request reservation first uses the host-side extent() as an upper bound on new requests, plus pending requests. If that fits, no live population count is read back. Otherwise it reads and reuses the initial-count cache above, growing only when necessary to max(required, capacity + capacity/2). Existing capacity is retained; this growth policy applies only to request buffers, not product reservation.
-Same-species incident marks are owned by the species context, allocated lazily when live requests exist, and reused with approximately 1.5x growth. Each nonempty same-species segment clears the current extent before filtered requests mark their endpoints; subsequent channels share the marks without clearing again. Storage lives until the species context is destroyed and is not part of its device accessor. Cross-species-only and pure MCC models allocate no marks.
+Same-species incident marks are owned by the species context, allocated lazily when a same-species segment has pending requests, and reused with approximately 1.5x growth. Each nonempty same-species segment clears the current extent before filtered requests mark their endpoints; subsequent channels share the marks without clearing again. Storage lives until the species context is destroyed and is not part of its device accessor. Cross-species-only and pure MCC models allocate no marks.
 The framework provides template metaprogramming tools for iterating over provided type tuples, allowing declarative model definitions.
 
 The flow of a single MCC execution is:
@@ -471,7 +471,7 @@ DPMCC handles this class of problems through "deferred pairing."
 
 A deferred pairing collision type inherits from `deferred_pairing_collision_tag`.
 
-DPMCC requires request_probability(p,ctx) -> double,
+DPMCC requires request_probability(ctx) -> double,
 pair_collision_cross_section(pair,ctx) -> double (physical cross section in m^2),
 and pair_collide(pair,ctx) -> void. It no longer uses the single-particle
 collision_cross_section(v2) callback; MCC retains that interface.
@@ -481,7 +481,7 @@ and nonnegative, and their sum within a sampling group must not exceed one.
 The remaining probability means no request. Invalid groups generate no requests;
 the framework does not normalize weights or multiply proposals by speed, density,
 or dt. A constant return value such as 0.25 also samples stationary incidents.
-The payload records the selected channel probability, not the group total.
+After pairing, the executor calls the selected channel’s request_probability(ctx) again. The model must return the same value at both stages of a step, using constants or context data held fixed during the step.
 
 After pairing, the framework computes
 p = factor * sigma * |v_first - v_second| * n_background * dt / request_probability,
@@ -498,16 +498,17 @@ invalid cross sections are warned about and rejected. This adds no M/K correctio
 The execution flow is:
 
 ```text
-1. When an incident particle triggers a deferred collision, write {uint32_t cell ID, {&p, nullptr, request probability}} to the DPMCC buffer
+1. When an incident particle triggers a deferred collision, write {uint32_t cell ID, {&p, nullptr}} to the DPMCC buffer
 2. pairing_engine maps these requests to partitions based on the spatial grid
 3. Traverse background particles, claim requests in each partition, and fill the second endpoint with the selected background particle pointer
 4. Compute acceptance from the physical pair cross section, sample it without endpoint locks, and call pair_collide only on acceptance
 ```
 
-pairing_engine uses uint32_t cell counts, prefix offsets and ticket counters,
-for workloads with fewer than 2^32 total requests per channel. The prefix array
-has C+1 entries: a leading zero followed by an inclusive scan of C counts. Only
-the last entry is read back to obtain the total live request count.
+Each DPMCC background species owns one pairing engine in its species context, shared by its two segments.
+Each channel keeps its request buffer. A segment numbers its original requests consecutively
+and supports fewer than 2^32 requests. A device scan computes the inclusive ends of the
+cell partitions. Each partition stores only 32-bit request indices. Scatter decrements the
+per-cell counts to zero so they can serve as tickets during background traversal.
 Valid background particles inside the grid attempt to claim requests directly, without reading density or applying a random participation gate.
 
 Background traversal uses the restored four-round Feistel index permutation,
@@ -520,7 +521,7 @@ Request tickets are used directly; there is no per-cell request permutation.
 Randomized background traversal does not establish uniform sampling of the request
 queue prefix. Unmatched requests due to insufficient backgrounds are skipped without
 probability compensation. Excluding the incident set reduces the available
-same-species background pool; channel priority affects which requests are matched.
+same-species background pool; scatter order can affect which requests are matched.
 
 Species contexts allocate a uint32_t cell-centered particle-count field only when
 the model contains a same-species DPMCC channel for that species. It uses the
@@ -537,11 +538,8 @@ snapshots must be consistent before claiming unbiased probabilities.
 After filtering invalid requests, each same-species segment marks the union of
 incident endpoints from all its channels. The remaining valid particles form the
 background set. A reusable byte array indexed by raw particle slot is owned by the species
-context. Its active extent is cleared before the first nonempty live channel
-scatters its payloads.
-Each channel marks live incident endpoints inside its scatter kernel; there is
-no separate marking kernel. All marking completes before background traversal,
-which only reads the array. Storage is retained and cleared for the next live segment. Normal request generation emits at most one same-species
+context. The segment clears its active extent and marks each live request during counting.
+All marking finishes before background traversal. Normal request generation emits at most one same-species
 request per incident particle. Each background particle claims at most one request,
 so endpoints are disjoint within and across channels. Manual requests must also
 have unique incident endpoints across the segment. There are no endpoint locks,
@@ -549,30 +547,13 @@ atomic reservations, or unlock operations, and no persistent lock resource.
 
 For unified cross-species channels, the standard request generator emits at most
 one request per incident particle per background group. Each background endpoint
-is selected at most once across all channels in the segment. Channels are tried
-in declaration order; the first successful pairing blocks the rest, irrespective
-of reaction or consumption tags. Probability rejection does not reassign that
-background particle. The two segments remain separate: surviving particles from
-the same-species segment can still participate in the cross-species segment.
-Both segments traverse mapped requests directly, skipping entries with a null
-background endpoint. After pairing finishes, at most one collision kernel executes
-the segment. There is no task array, task counter readback, or consumption-based
-execution ordering.
-
-Empty input sets the logical request total to zero and skips counter reset, scan,
-and mapping. An input with no live requests after filtering also skips mapping.
-Selectors check the total before reading any retained partition data. A later
-nonempty batch rebuilds its counters and partitions normally. Background traversal
-uses the host-side group extent(); empty segments also draw a host-side permutation
-seed.
-
-The input buffer stores uint32_t cell IDs captured at request generation plus
-payloads; out-of-grid proposals are not enqueued. Filtering still removes invalid
-particles, but later particle movement does not change the recorded cell. The
-partitioned engine array stores only payloads: two particle pointers and the
-request probability. Its logical length is host-side total_size_; no device-side
-size is updated, and growth discards old contents without copying them. Execution
-covers all filtered requests and returns immediately for unmatched entries.
+is selected at most once across all channels in the segment. Each eligible background particle takes one ticket in its cell, across all channels.
+The engine finds the channel from its request-number bounds, then writes the
+background pointer into the original buffer using a compile-time channel index.
+Rejection leaves the pair spent for this segment. A single collision kernel traverses
+the original buffers and skips entries without a background pointer. The next segment
+filters requests after the previous segment completes. Empty segments skip partitioning
+and execution. Request cells are recorded during generation and remain fixed for pairing.
 species_contexts rejects distinct species tags bound to the same particle group
 with invalid_argument during construction, before creating species resources.
 This covers incident, background, and product tags, including pure MCC models.
@@ -582,10 +563,9 @@ serial fallback.
 
 Channel bindings require a collision-body factory. Pairing always filters invalid
 requests, recounts, and executes collisions; there is no pairing-only result-export
-path. Selected pairs are not copied back to the input buffer, which is cleared
-after execution. Request generation only appends to the buffer; it does not count
-requests by cell or require a separate preparation call. For nonempty input, deal resets tickets
-and cell counts, filters invalid requests, and counts live requests before mapping.
+path. The original buffers are cleared after execution. Request generation only appends to the buffer; it does not count
+requests by cell or require a separate preparation call. For nonempty input, deal
+clears the cell counts, filters invalid requests, and counts live requests before mapping.
 Product buffers reserve capacity before collisions; flushing inserts and clears
 them without an occupancy-triggered capacity doubling.
 All same-species channels run in the first segment using the joint incident set.

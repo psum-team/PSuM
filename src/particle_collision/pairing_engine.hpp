@@ -2,11 +2,16 @@
 #define PSUM_PARTICLE_COLLISION_PAIRING_ENGINE_HPP
 
 #include <sycl/sycl.hpp>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <algorithm>
+#include <memory>
+#include <optional>
 #include <tuple>
+#include <type_traits>
 #include <utility>
+#include <vector>
 #include "../../include/psum/particle_container.hpp"
 #include "../field/device_array.hpp"
 #include <AdaptiveCpp/algorithms/numeric.hpp>
@@ -16,142 +21,201 @@ namespace psum {
 
 namespace particle_collision {
 
+    namespace foundation {
+        template<class MakeArgs,class... Channel>
+        struct pairing_segment {
+            std::tuple<Channel...> channels;
+            MakeArgs collision_args;
+        };
+        template<class MakeArgs,class... Channel>
+        pairing_segment(std::tuple<Channel...>,MakeArgs)->pairing_segment<MakeArgs,Channel...>;
+    }
+
     template<class Background,class... Channel>
     void deal(Background&,std::tuple<Channel...>);
+
+    template<class Background,class MakeArgs,class... Channel>
+    void deal(Background&,foundation::pairing_segment<MakeArgs,Channel...>);
+
+    namespace foundation {
+        struct request_count_batch;
+
+        template<class Particle>
+        struct pairing_request {
+            Particle* first;
+            Particle* second;
+
+            class buffer;
+        };
+
+        template<class Particle>
+        class pairing_request<Particle>::buffer {
+        public:
+            using value_type=std::pair<uint32_t,pairing_request>;
+            using acc_type=particle_container::device_vector_acc<value_type>;
+
+        private:
+            struct free_shared {
+                sycl::context context;
+                void operator()(bool* ptr) const { sycl::free(ptr,context); }
+            };
+
+            friend struct request_count_batch;
+            field::device_array<value_type> data_;
+            field::device_array<size_t> size_;
+            std::unique_ptr<bool,free_shared> overflow_;
+
+        public:
+            buffer(const sycl::queue& q,size_t capacity)
+                : data_(q,capacity),size_(q,1),
+                  overflow_(sycl::malloc_shared<bool>(1,q),free_shared{q.get_context()}) {
+                if(!overflow_)throw std::bad_alloc();
+                *overflow_=false;
+                clear();
+            }
+
+            sycl::queue get_queue() const { return data_.get_queue(); }
+            size_t capacity() const { return data_.size(); }
+            bool overflowed() const { return *overflow_; }
+            void if_overflow() const {
+                if(overflowed())throw std::overflow_error("DPMCC request buffer overflow");
+            }
+
+            size_t size() const {
+                if_overflow();
+                size_t count=0;
+                get_queue().memcpy(&count,size_.data(),sizeof(count)).wait();
+                return count;
+            }
+
+            value_type* data() const {
+                if_overflow();
+                return data_.data();
+            }
+
+            acc_type get_access(sycl::handler&) const {
+                return {data(),size_.data(),overflow_.get(),capacity()};
+            }
+
+            void reserve(size_t capacity) {
+                if_overflow();
+                if(capacity<=this->capacity())return;
+                auto q=get_queue();
+                field::device_array<value_type> next(q,capacity);
+                if(const auto count=size())
+                    q.memcpy(next.data(),data_.data(),count*sizeof(value_type)).wait();
+                data_=std::move(next);
+            }
+
+            void resize(size_t count) {
+                if_overflow();
+                if(count>capacity())reserve(std::max(count,2*capacity()));
+                get_queue().copy(&count,size_.data(),1).wait();
+            }
+
+            void clear() { resize(0); }
+
+            // Host staging for explicitly supplied requests.
+            void copy(const std::vector<value_type>& requests) {
+                auto q=get_queue();
+                buffer next(q,std::max(size_t{8192},requests.size()));
+                if(!requests.empty())q.memcpy(next.data(),requests.data(),requests.size()*sizeof(value_type)).wait();
+                next.resize(requests.size());
+                *this=std::move(next);
+            }
+
+            std::vector<value_type> to_host() const {
+                std::vector<value_type> requests(size());
+                if(!requests.empty())get_queue().memcpy(requests.data(),data_.data(),requests.size()*sizeof(value_type)).wait();
+                return requests;
+            }
+        };
+
+        struct request_count_batch {
+            static constexpr size_t minimum_channels=2;
+
+        private:
+            template<class Engine,size_t N>
+            static auto counter_pointers(const std::array<typename Engine::request_buffer*,N>& buffers) {
+                std::array<size_t*,N> counters;
+                for(size_t i=0;i<N;++i) {
+                    buffers[i]->if_overflow();
+                    counters[i]=buffers[i]->size_.data();
+                }
+                return counters;
+            }
+
+        public:
+            template<class Engine,size_t N>
+            static auto read(Engine& engine,const std::array<typename Engine::request_buffer*,N>& buffers)
+                -> std::optional<std::array<size_t,N>> {
+                if constexpr(N>=minimum_channels) {
+                    auto q=engine.indices_.get_queue();
+                    if(!q.get_device().is_gpu())return std::nullopt;
+                    for(auto* buffer:buffers)
+                        if(buffer->get_queue()!=q)return std::nullopt;
+                    if(!engine.request_counts_ || engine.request_counts_->size()<N)
+                        engine.request_counts_.emplace(q,N);
+                    auto* packed=engine.request_counts_->data();
+                    const auto counters=counter_pointers<Engine>(buffers);
+                    auto gather=q.parallel_for(sycl::range<1>(N),[=](sycl::id<1> i) {
+                        packed[i[0]]=*counters[i[0]];
+                    });
+                    std::array<size_t,N> counts;
+                    q.memcpy(counts.data(),packed,sizeof(size_t)*N,gather).wait_and_throw();
+                    return counts;
+                }
+                return std::nullopt;
+            }
+
+            template<class Engine,size_t N>
+            static void clear(Engine& engine,bool batched,const std::array<typename Engine::request_buffer*,N>& buffers) {
+                if constexpr(N>=minimum_channels) {
+                    if(batched) {
+                        const auto counters=counter_pointers<Engine>(buffers);
+                        // A manually bound segment can pass the same counter more than once.
+                        engine.indices_.get_queue().single_task([=] {
+                            for(auto* counter:counters)*counter=0;
+                        }).wait_and_throw();
+                        return;
+                    }
+                }
+                for(auto* buffer:buffers)buffer->clear();
+            }
+        };
+    }
 
     // Both particle groups must keep their storage and slot identities stable
     // from request generation through the last collision callback.
     template<typename ParticleGroupType, typename GridType,typename BackgroundSpeciesTag>
     struct pairing_engine {
         using particle_type=typename ParticleGroupType::value_type;
-        struct payload_type {particle_type* first; particle_type* second; double request_probability;};
-        struct acc_type {
-            psum::field::device_array_acc<uint32_t> prefix;
-            payload_type* data;
-            uint32_t total;
-            uint32_t partition_offset(size_t i) const {return prefix[i];}
-            uint32_t partition_size(size_t i) const {return prefix[i+1]-prefix[i];}
-            auto& operator()(size_t i,size_t j) const {return data[partition_offset(i)+j];}
-        };
-
+        using payload_type=foundation::pairing_request<particle_type>;
+        using request_buffer=typename payload_type::buffer;
     private:
-        template<class Background,class... Channel>
-        friend void deal(Background&,std::tuple<Channel...>);
+        template<class Background,class MakeArgs,class... Channel>
+        friend void deal(Background&,foundation::pairing_segment<MakeArgs,Channel...>);
+        friend struct foundation::request_count_batch;
         using background_species_tag=BackgroundSpeciesTag;
-        psum::field::device_array<uint32_t> ticket_counters_;
-        psum::field::device_array<payload_type> data_;
-        psum::field::device_array<uint32_t> prefix_sum_;
-        psum::field::device_array<uint32_t> partition_sizes_;
-        acpp::algorithms::util::allocation_cache scan_cache_{
-            acpp::algorithms::util::allocation_type::device};
-        uint32_t total_size_ = 0;
+        // Counts become scatter cursors, then start at zero again for background tickets.
+        field::device_array<uint32_t> counts_,prefix_,indices_;
+        std::unique_ptr<acpp::algorithms::util::allocation_cache> scan_cache_=
+            std::make_unique<acpp::algorithms::util::allocation_cache>(acpp::algorithms::util::allocation_type::device);
+        std::optional<field::device_array<size_t>> request_counts_;
         GridType grid_;
 
-        template<class IncidentGetter>
-        static auto request_filter(sycl::handler& h,IncidentGetter incident_getter) {
-            auto incident=incident_getter(h);
-            return [=](const payload_type& payload) {
-                return incident.is_valid(foundation::endpoint_slot(incident.data,incident.extent,payload.first));
-            };
-        }
-
-        template<class RequestBuffer,class IncidentGetter,class MarkerFactory>
-        void prepare_pairing(RequestBuffer& input_data,IncidentGetter incident_getter,MarkerFactory make_marker) {
-            static_assert(std::is_same_v<typename RequestBuffer::value_type,std::pair<uint32_t,payload_type>>,
-                          "request buffer must store cell/payload pairs");
-            auto q = input_data.get_queue();
-
-            const size_t n = input_data.size();
-            total_size_=0;
-            if(n==0)return;
-            size_t num_cells = partition_sizes_.size();
-
-            auto* counts=partition_sizes_.data();
-            auto* tickets=ticket_counters_.data();
-            auto* prefix=prefix_sum_.data();
-            if(!num_cells)return;
-            q.submit([&](sycl::handler& h) {
-                h.parallel_for(sycl::range<1>(num_cells),[=](sycl::id<1> i) {
-                    counts[i]=0;
-                    tickets[i]=0;
-                    if(i[0]==0)prefix[0]=0;
-                });
-            }).wait();
-
-            // Count only live requests immediately before pairing.
-            auto counted=q.submit([&](sycl::handler& h) {
-                auto requests=input_data.get_access(h);
-                auto is_live=request_filter(h,incident_getter);
-                h.parallel_for(sycl::range<1>(n),[=](sycl::id<1> i) {
-                    const auto& request=requests[i];
-                    if(request.first>=num_cells || !is_live(request.second))return;
-                    const uint32_t cell=request.first;
-                    sycl::atomic_ref<uint32_t,sycl::memory_order::relaxed,
-                        sycl::memory_scope::device,sycl::access::address_space::global_space>(
-                            counts[cell]).fetch_add(1);
-                });
-            });
-            {
-                acpp::algorithms::util::allocation_group scratch{&scan_cache_, q.get_device()};
-                auto scanned=acpp::algorithms::inclusive_scan(q, scratch, counts,
-                    counts+num_cells, prefix+1, {counted});
-                q.memcpy(&total_size_,prefix+num_cells,sizeof(total_size_),scanned).wait();
-            }
-
-            if(total_size_==0)return;
-            // Every live payload is overwritten; growth need not copy the old batch.
-            if(total_size_>data_.size())
-                data_=decltype(data_)(q,std::max(size_t(total_size_),data_.size()*2));
-            auto mark_incident=make_marker();
-
-            q.submit([&](sycl::handler& h) {
-                auto in_acc = input_data.get_access(h);
-                auto out_acc = data_.get_access(h);
-                auto offsets = prefix_sum_.data();
-                auto counts = partition_sizes_.data();
-                auto is_live=request_filter(h,incident_getter);
-                h.parallel_for(sycl::range<1>(n), [=](sycl::id<1> i) {
-                    if(in_acc[i].first>=num_cells || !is_live(in_acc[i].second))return;
-                    const uint32_t gid=in_acc[i].first;
-                    sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed,
-                                    sycl::memory_scope::device,
-                                    sycl::access::address_space::global_space> ref(counts[gid]);
-                    const uint32_t local_idx = ref.fetch_sub(1) - 1;
-                    out_acc[offsets[gid] + local_idx] = in_acc[i].second;
-                    mark_incident(in_acc[i].second);
-                });
-            }).wait();
-        }
-
-        acc_type mapped_access(sycl::handler& h) {return {prefix_sum_.get_access(h),data_.data(),total_size_};}
-
-        // Each background particle stops after its first successful claim.
-        auto selection_body(sycl::handler& h) {
-            auto mapped=mapped_access(h);
-            auto tickets=ticket_counters_.data();
-            return [=](particle_type& p,uint32_t gid) -> bool {
-                // Empty channels may retain partitions from an earlier batch.
-                if(mapped.total==0)return false;
-                const uint32_t M=mapped.partition_size(gid);
-                sycl::atomic_ref<uint32_t,sycl::memory_order::relaxed,sycl::memory_scope::device,
-                    sycl::access::address_space::global_space> ticket(tickets[gid]);
-                if(M==0||ticket.load()>=M)return false;
-                auto i=ticket.fetch_add(1);
-                if(i>=M)return false;
-                auto& payload=mapped(gid,i);
-                payload.second=&p;
-                return true;
-            };
+        static size_t cell_count(const GridType& grid) {
+            size_t cells=1;
+            for(auto n:grid.get_cell_num())cells*=n;
+            return cells;
         }
 
     public:
-        pairing_engine(sycl::queue q, GridType grid): ticket_counters_(q),data_(q),prefix_sum_(q),partition_sizes_(q),grid_(grid) {
-            size_t cells=1;
-            for(auto n:grid.get_cell_num())cells*=n;
-            prefix_sum_=psum::field::device_array<uint32_t>(q,cells+1);
-            partition_sizes_=psum::field::device_array<uint32_t>(q,cells);
-            ticket_counters_=psum::field::device_array<uint32_t>(q,cells);
-        }
+        pairing_engine(sycl::queue q,GridType grid)
+            :counts_(q,cell_count(grid)),prefix_(q,counts_.size()),indices_(q),grid_(grid) {}
+
+        // Device order of live requests in the last prepared segment (used by pairing diagnostics).
+        const uint32_t* partition_indices() const {return indices_.data();}
     };
 
 }

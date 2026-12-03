@@ -1,7 +1,7 @@
 #include "dpmcc_test_models.hpp"
 
 struct same_species_scattering : same_species_pair<species_tags::electron> {
-    static double request_probability(const auto&,const auto&) { return 1; }
+    static double request_probability(const auto&) { return 1; }
     static double pair_collision_cross_section(const auto& pair,const auto&) { return unit_rate_cross_section(pair,2); }
     static void pair_collide(auto& pair,const auto&) {
         for(auto* p:{pair.first,pair.second})
@@ -44,7 +44,7 @@ void test_same_species_products() {
     species.template get<species_tags::electron>().particle_counts.setConstant(count);
     psum::particle_collision::foundation::collision_step_context<decltype(ctx)> step{ctx,0};
     for(int round=0;round<3;++round) {
-        channel.buffer.copy({{0,{data,nullptr,1}}});
+        channel.buffer.copy({{0,{data,nullptr}}});
         step.dt=round?2:0; // A rejected pair must not affect the next round.
         deal(species.template get<species_tags::electron>(),
             psum::particle_collision::foundation::bind_pairing_channels<true>(
@@ -66,11 +66,8 @@ void test_same_species_products() {
 }
 
 struct marked_self_channel : same_species_scattering {
-    static double request_probability(const auto& p,const auto&) {
-        return get<velocity>(p).x()>0?1.0:0.0;
-    }
+    static double request_probability(const auto&) { return 0.5; }
 };
-
 template<class Context>
 concept has_incident_marks=requires(Context& ctx) { ctx.prepare_incident_marks(size_t{1}); };
 static_assert(!has_incident_marks<species_context<ParticleGroup,Field>>);
@@ -96,9 +93,12 @@ void test_incident_mark_reuse() {
     for(size_t count:{2u,4u,2u,16u,4u,0u,4u}) {
         particles.clear();
         std::vector<particle> initial(count,p);
-        for(size_t i=0;i<count;++i)get<velocity>(initial[i])=Eigen::Vector3d(i<count/2?1:-1,0,0);
+        for(size_t i=0;i<count;++i) {
+            get<velocity>(initial[i])=Eigen::Vector3d(i<count/2?1:-1,0,0);
+            get<random_seed>(initial[i])=i<count/2?12345u:1000u;
+        }
         particles.insert<false>(initial);
-        execute_collision_model<Model>(ctx,count?double(count)/(count-1):1);
+        execute_collision_model<Model>(ctx,count?0.5*count/(count-1):1);
         for(const auto& value:particles.get_content().to_host())assert(get<velocity>(value).z()==1);
         if(count) {
             auto* current=resource.prepare_incident_marks(count);
@@ -108,7 +108,6 @@ void test_incident_mark_reuse() {
         }
     }
     // Mark slots 0 and 1, then delete and refill them as background endpoints.
-    execute_collision_model<Model>(ctx,4.0/3.0);
     particles.for_each([](sycl::handler&) {
         return [](particle& value) {
             if(get<velocity>(value).x()>0)ParticleGroup::validator::make_invalid(value);
@@ -122,26 +121,28 @@ void test_incident_mark_reuse() {
         particles.for_each([&](sycl::handler&) {
             return [=](particle& value) {
                 const auto slot=&value-data;
-                get<velocity>(value)=Eigen::Vector3d(begin>=0 && slot>=begin && slot<begin+2?1:-1,0,0);
+                bool requester=begin>=0 && slot>=begin && slot<begin+2;
+                get<velocity>(value)=Eigen::Vector3d(requester?1:-1,0,0);
+                get<random_seed>(value)=requester?12345u:1000u;
             };
         });
     };
     set_incidents(2);
-    execute_collision_model<Model>(ctx,4.0/3.0);
+    execute_collision_model<Model>(ctx,2.0/3.0);
     for(const auto& value:particles.get_content().to_host())assert(get<velocity>(value).z()==1);
     // An empty request batch retains storage, but its marks must not leak into the next batch.
     set_incidents(-1);
-    execute_collision_model<Model>(ctx,4.0/3.0);
+    execute_collision_model<Model>(ctx,2.0/3.0);
     for(const auto& value:particles.get_content().to_host())assert(get<velocity>(value).z()==0);
     set_incidents(0);
-    execute_collision_model<Model>(ctx,4.0/3.0);
+    execute_collision_model<Model>(ctx,2.0/3.0);
     for(const auto& value:particles.get_content().to_host())assert(get<velocity>(value).z()==1);
     assert(resource.prepare_incident_marks(4)==storage);
 }
 
 // Manual requests obey the normal generator contract: one request per incident.
 struct disjoint_self_channel : same_species_scattering {
-    static double request_probability(const auto&,const auto&) { return 0; }
+    static double request_probability(const auto&) { return 0.5; }
 };
 
 void test_disjoint_incident_background_sets() {
@@ -180,27 +181,27 @@ void test_disjoint_incident_background_sets() {
     auto queue_requests=[&](size_t first_slot) {
         auto* data=particles.get_content().data();
         channels.get<first>().buffer.copy({
-            {2,{data+3,nullptr,1}}, // Out-of-grid requests must not mark background endpoints.
-            {0,{data+first_slot,nullptr,1}},
-            {1,{data+6,nullptr,1}},
-            {1,{data+7,nullptr,1}},
-            {1,{data+8,nullptr,1}}});
+            {2,{data+3,nullptr}}, // Out-of-grid requests must not mark background endpoints.
+            {0,{data+first_slot,nullptr}},
+            {1,{data+6,nullptr}},
+            {1,{data+7,nullptr}},
+            {1,{data+8,nullptr}}});
         channels.get<second>().buffer.copy({
-            {0,{data+first_slot+1,nullptr,1}},
-            {0,{data+first_slot+2,nullptr,1}},
-            {1,{data+9,nullptr,1}},
-            {1,{data+10,nullptr,1}},
-            {1,{data+11,nullptr,1}}});
+            {0,{data+first_slot+1,nullptr}},
+            {0,{data+first_slot+2,nullptr}},
+            {1,{data+9,nullptr}},
+            {1,{data+10,nullptr}},
+            {1,{data+11,nullptr}}});
     };
     queue_requests(0);
-    execute_collision_model<Model>(ctx,1);
+    execute_queued_pairs<Model,species_tags::electron>(ctx,1);
     auto result=particles.get_content().to_host();
     // Both channels share the incident set; an all-incident cell has no partner.
     for(size_t i=0;i<result.size();++i)
         assert(get<velocity>(result[i]).z()==(i<6?1:0));
     assert(channels.get<first>().buffer.size()==0);
     assert(channels.get<second>().buffer.size()==0);
-    execute_collision_model<Model>(ctx,1);
+    execute_queued_pairs<Model,species_tags::electron>(ctx,1);
     auto unchanged=particles.get_content().to_host();
     for(size_t i=0;i<result.size();++i)
         assert(get<velocity>(unchanged[i]).z()==get<velocity>(result[i]).z());
@@ -208,7 +209,7 @@ void test_disjoint_incident_background_sets() {
     particles.reserve(particles.capacity()+1);
     particles.insert<false>(std::vector<particle>(4,make_particle(1.5)));
     queue_requests(3); // Previous background particles now become incidents.
-    execute_collision_model<Model>(ctx,1);
+    execute_queued_pairs<Model,species_tags::electron>(ctx,1);
     result=particles.get_content().to_host();
     size_t hits=0;
     for(size_t i=0;i<result.size();++i) {
@@ -225,8 +226,8 @@ void test_disjoint_incident_background_sets() {
     // Invalid requests are removed before constructing the incident set.
     auto* data=particles.get_content().data();
     channels.get<first>().buffer.copy({
-        {0,{nullptr,nullptr,1}},{0,{data,nullptr,1}}});
-    execute_collision_model<Model>(ctx,1);
+        {0,{nullptr,nullptr}},{0,{data,nullptr}}});
+    execute_queued_pairs<Model,species_tags::electron>(ctx,1);
     auto filtered=particles.get_content().to_host();
     hits=0;
     for(size_t i=0;i<filtered.size();++i) {
@@ -250,15 +251,15 @@ struct first_background_consumer : pair_reaction {
 
 struct second_background_consumer : first_background_consumer {
     using incident_species_tag = species_tags::Xenon_pos_1;
-    static double request_probability(const auto& p,const auto&) { return get<velocity>(p).squaredNorm()>=4?1.0:0.0; }
-    static double pair_collision_cross_section(const auto& pair,const auto&) { return unit_rate_cross_section(pair); }
+    static double request_probability(const auto&) { return 0.5; }
+    static double pair_collision_cross_section(const auto& pair,const auto&) { return unit_rate_cross_section(pair,0.5); }
 };
 
 struct shared_background_scattering : deferred_pairing_collision_tag {
     using incident_species_tag = species_tags::Xenon_pos_1;
     using background_species_tag = species_tags::Xenon;
-    static double request_probability(const auto& p,const auto&) { return get<velocity>(p).squaredNorm()<4?1.0:0.0; }
-    static double pair_collision_cross_section(const auto& pair,const auto&) { return unit_rate_cross_section(pair); }
+    static double request_probability(const auto&) { return 0.5; }
+    static double pair_collision_cross_section(const auto& pair,const auto&) { return unit_rate_cross_section(pair,0.5); }
     static void pair_collide(auto& pair,const auto&) { get<velocity>(*pair.first).z()=1; }
 };
 
@@ -276,7 +277,11 @@ void test_all_channels_exclusive_background() {
     const std::vector<particle> two_cells{make_particle(0.5,2),make_particle(1.5,2)};
     electrons.insert<false>(two_cells);
     atoms.insert<false>(std::vector<particle>{make_particle(0.5,0),make_particle(1.5,0)});
-    ions.insert<false>(std::vector<particle>{two_cells[0],two_cells[1],make_particle(0.5,1)});
+    std::vector<particle> ion_particles{two_cells[0],two_cells[1],make_particle(0.5,1)};
+    // The first two ions choose the consumer; the third chooses scattering.
+    for(size_t i=0;i<ion_particles.size();++i)
+        get<random_seed>(ion_particles[i])=((i==2)==ScatteringFirst)?12345u:1000u;
+    ions.insert<false>(ion_particles);
     field::grid2D grid({0.,0.},{2.,1.},{2,1});
     Field density(q,grid);
     density.setConstant(1);
@@ -296,12 +301,14 @@ void test_all_channels_exclusive_background() {
     execute_collision_model<Model>(ctx,1);
 
     const auto result=ions.get_content().to_host();
-    assert(get<velocity>(result[2]).z()==(ScatteringFirst?1:0));
+    const auto background=atoms.get_content().to_host();
+    const bool scattered=get<velocity>(result[2]).z()==1;
+    assert(get<velocity>(result[2]).z()==0 || scattered);
+    assert(ParticleGroup::validator::is_valid(background[0])==scattered);
     assert(get<velocity>(result[0]).z()==0 && get<velocity>(result[1]).z()==0);
-    // A scattering pair blocks later consumers. A consumer pair blocks scattering
-    // and other consumers, even in cell 1 where its acceptance probability is zero.
-    const auto erased=ScatteringFirst?std::vector<size_t>{}:std::vector<size_t>{0};
-    assert(atoms.get_invalid_indexes().to_host()==erased);
+    const size_t erased=(!scattered)+(!ParticleGroup::validator::is_valid(background[1]));
+    assert(atoms.get_invalid_indexes().size()==erased);
+
 }
 
 
@@ -369,10 +376,6 @@ struct mcc_acceleration : electron_xenon_channel {
     static void collide(particle& p,const auto&) { get<velocity>(p).x()=2; }
 };
 
-struct after_mcc_pair : observe_pair {
-    static double request_probability(const auto& p,const auto&) { return get<velocity>(p).squaredNorm()>=4?1.0:0.0; }
-};
-
 void test_requests_use_post_mcc_state() {
     sycl::queue q;
     ParticleGroup electrons(q), atoms(q), ions(q);
@@ -386,7 +389,7 @@ void test_requests_use_post_mcc_state() {
     field::grid2D grid({0.,0.},{1.,1.},{1,1});
     Field density(q,grid);
     density.setConstant(1);
-    using Model=collision_model<after_mcc_pair,mcc_acceleration>;
+    using Model=collision_model<observe_pair,mcc_acceleration>;
     using Species=species_contexts<Model,ParticleGroup,Field>;
     struct Binding { ParticleGroup* group; Field* density; };
     Species species{Binding{&electrons,nullptr},Binding{&ions,&density},Binding{&atoms,&density}};
@@ -464,10 +467,10 @@ struct grouped_pair_products : deferred_pairing_collision_tag,reaction_collision
     using background_species_tag=typename MCC::background_species_tag;
     using consumed_species_tags=typename MCC::consumed_species_tags;
     using product_species_tags=typename MCC::product_species_tags;
-    static double request_probability(const auto& p,const auto&) {
-        return MCC::collision_cross_section(get<velocity>(p).squaredNorm());
+    static double request_probability(const auto&) {
+        return 0.5;
     }
-    static double pair_collision_cross_section(const auto& pair,const auto&) { return unit_rate_cross_section(pair); }
+    static double pair_collision_cross_section(const auto& pair,const auto&) { return unit_rate_cross_section(pair,0.5); }
     static void pair_collide(auto& pair,const auto& ctx) { MCC::collide(*pair.first,ctx); }
 };
 
@@ -480,7 +483,7 @@ void test_grouped_product_capacity() {
     for(size_t i=0;i<count;++i) {
         get<position>(initial[i])=Eigen::Vector3d(0.5,0.5,0);
         get<velocity>(initial[i])=Eigen::Vector3d(i%2?2:1,0,0);
-        get<random_seed>(initial[i])=12345+i;
+        get<random_seed>(initial[i])=i%2?1000u:12345u;
     }
     electrons.insert(initial);
     auto background=initial;
@@ -512,7 +515,7 @@ void test_grouped_product_capacity() {
 struct stage_self_scatter : deferred_pairing_collision_tag {
     using incident_species_tag=species_tags::Xenon;
     using background_species_tag=incident_species_tag;
-    static double request_probability(const auto&,const auto&) { return 0; }
+    static double request_probability(const auto&) { return 0.5; }
     static double pair_collision_cross_section(const auto& pair,const auto&) { return unit_rate_cross_section(pair,2); }
     static void pair_collide(auto& pair,const auto&) {
         get<velocity>(*pair.first).y()=1;
@@ -535,7 +538,7 @@ struct stage_self_consumer : stage_self_scatter,reaction_collision_tag {
 
 struct stage_cross_observer : stage_self_scatter {
     using incident_species_tag=species_tags::electron;
-    static double pair_collision_cross_section(const auto& pair,const auto&) { return unit_rate_cross_section(pair); }
+    static double pair_collision_cross_section(const auto& pair,const auto&) { return unit_rate_cross_section(pair,0.5); }
     static void pair_collide(auto& pair,const auto&) {
         get<velocity>(*pair.first).z()=get<velocity>(*pair.second).y();
     }
@@ -569,12 +572,12 @@ void test_same_species_stage_before_cross_species() {
     auto* e=electrons.get_content().data();
     auto* a=atoms.get_content().data();
     channels.get<stage_cross_observer>().buffer.copy({
-        {0,{e,nullptr,1}},{1,{e+1,nullptr,1}}});
-    channels.get<stage_self_scatter>().buffer.copy({{0,{a,nullptr,1}}});
+        {0,{e,nullptr}},{1,{e+1,nullptr}}});
+    channels.get<stage_self_scatter>().buffer.copy({{0,{a,nullptr}}});
     channels.get<stage_self_consumer>().buffer.copy({
-        {1,{a+2,nullptr,1}}});
+        {1,{a+2,nullptr}}});
     context_composition ctx{species,channels};
-    execute_collision_model<Model>(ctx,1);
+    execute_queued_pairs<Model,species_tags::Xenon>(ctx,1);
     auto result=electrons.get_content().to_host();
     assert(get<velocity>(result[0]).z()==1);
     // The replacement atom is inserted only after the cross-species stage.

@@ -73,105 +73,152 @@ namespace psum::particle_collision {
     }
 
     template<bool SameSpecies,
-             class Engine,class Buffer,class Incident,class CollisionBody>
-    auto bind_pairing_channel(Engine& engine,Buffer& buffer,Incident& incident,CollisionBody make_collision) {
+             class Buffer,class Incident,class CollisionBody>
+    auto bind_pairing_channel(Buffer& buffer,Incident& incident,CollisionBody make_collision) {
         struct binding {
-            Engine& engine;
             Buffer& buffer;
             Incident& incident;
             [[no_unique_address]] CollisionBody make_collision;
             static constexpr bool same_species() { return SameSpecies; }
         };
-        return binding{engine,buffer,incident,std::move(make_collision)};
+        return binding{buffer,incident,std::move(make_collision)};
     }
 
     // All channels in a segment use the same grid, queue, and background species.
     // Requests must have unique incident endpoints across the segment.
-    template<class Background,class... Channel>
-    void deal(Background& background,std::tuple<Channel...> channels) {
+    template<class Background,class MakeArgs,class... Channel>
+    void deal(Background& background,foundation::pairing_segment<MakeArgs,Channel...> segment) {
+        auto& channels=segment.channels;
         if constexpr(sizeof...(Channel)>0) {
             auto& particles=background.get_group();
-            auto& lead=std::get<0>(channels).engine;
-            using background_tag=typename std::remove_reference_t<decltype(lead)>::background_species_tag;
+            auto& engine=background.engine;
+            using background_tag=typename std::remove_reference_t<decltype(engine)>::background_species_tag;
             using validator=typename std::remove_reference_t<decltype(particles)>::validator;
+            constexpr bool same_species=(Channel::same_species() && ...);
+            static_assert(same_species || (!Channel::same_species() && ...));
             const size_t extent=particles.extent();
+            auto q=engine.indices_.get_queue();
 
             [&]<size_t... I>(std::index_sequence<I...>) {
-                constexpr bool same_species=(Channel::same_species() && ...);
-                static_assert(same_species || (!Channel::same_species() && ...),
-                    "a collision segment must contain only same-species or only cross-species channels");
-                auto* data=particles.get_content().data();
-                uint8_t* incident_marks=nullptr;
-                auto make_marker=[&] {
-                    if constexpr(same_species) {
-                        // Reset once, only after a channel has live requests; share across the segment.
-                        if(!incident_marks)incident_marks=background.prepare_incident_marks(extent);
-                        auto* marked=incident_marks;
-                        return [=](const auto& payload) { marked[payload.first-data]=1; };
-                    } else {
-                        return [](const auto&) {};
-                    }
-                };
-                auto prepare=[&](auto& channel) {
-                    channel.engine.prepare_pairing(channel.buffer,[&](sycl::handler& h) {
-                        return channel.incident.get_particle_access(h);
-                    },make_marker);
-                };
-                (prepare(std::get<I>(channels)),...);
-
+                using request_counts=foundation::request_count_batch;
+                const std::array buffers{&std::get<I>(channels).buffer...};
+                const auto sizes=request_counts::read(engine,buffers);
                 std::array<size_t,sizeof...(Channel)+1> offsets{};
-                auto add_requests=[&]<size_t J>() {
-                    const size_t count=std::get<J>(channels).engine.total_size_;
-                    offsets[J+1]=offsets[J]+count;
-                };
-                (add_requests.template operator()<I>(),...);
-                const size_t requests=offsets.back();
-                std::random_device random;
-                const uint64_t seed=(uint64_t(random())<<32)|uint64_t(random());
-                if(extent && requests) {
-                    const size_t shift=std::uniform_int_distribution<size_t>{0,extent-1}(random);
-                    const auto* marked=incident_marks;
-                    const psum::particle_container::detail::slot_permutation permute(extent,seed);
-                    lead.data_.get_queue().submit([&](sycl::handler& h) {
-                        auto selectors=std::tuple{std::get<I>(channels).engine.selection_body(h)...};
-                        auto grid=lead.grid_;
-                        h.parallel_for(sycl::range<1>(extent),[=](sycl::id<1> item) {
-                            size_t index=permute(item[0])+shift;
-                            if(index>=extent)index-=extent;
-                            if constexpr(same_species) if(marked[index])return;
-                            auto& p=data[index];
-                            if(!validator::is_valid(p))return;
-                            auto pos=foundation::projected_position<decltype(grid)::Dimension,background_tag>(
-                                psum::tag::get<psum::tag::property::position>(p));
-                            if(!grid.inGrid(pos))return;
-                            const uint32_t cell=grid.c2i(grid.nC(pos));
-                            (void)(std::get<I>(selectors)(p,cell) || ...);
-                        });
-                    }).wait();
+                for(size_t c=0;c<buffers.size();++c)
+                    offsets[c+1]=offsets[c]+(sizes ? (*sizes)[c] : buffers[c]->size());
+                const size_t n=offsets.back();
+                if(!n)return;
+                if(n>UINT32_MAX)throw std::length_error("DPMCC segment exceeds 32-bit request index range");
+                const size_t cells=engine.counts_.size();
+                if(!extent || !cells) {
+                    request_counts::clear(engine,sizes.has_value(),buffers);
+                    return;
                 }
 
-                auto make_executor=[&](auto& channel,sycl::handler& h) {
-                    auto collide=channel.make_collision(h);
-                    auto* mapped=channel.engine.data_.data();
-                    return [=](size_t index) {
-                        auto& payload=mapped[index];
-                        if(!payload.second)return;
-                        collide(payload);
-                    };
+                // Flat request numbers address the original channel buffers without copying them.
+                const std::array inputs{std::get<I>(channels).buffer.data()...};
+                auto channel_of=[=](size_t id) {
+                    size_t c=0;
+                    while(c+1<inputs.size() && id>=offsets[c+1])++c;
+                    return c;
                 };
-                if(requests)lead.data_.get_queue().submit([&](sycl::handler& h) {
-                    auto executors=std::tuple{make_executor(std::get<I>(channels),h)...};
-                    h.parallel_for(sycl::range<1>(requests),[=](sycl::id<1> item) {
-                        auto execute=[&]<size_t J>() {
-                            if(item[0]>=offsets[J] && item[0]<offsets[J+1])
-                                std::get<J>(executors)(item[0]-offsets[J]);
-                        };
-                        (execute.template operator()<I>(),...);
+                if(n>engine.indices_.size())
+                    engine.indices_=decltype(engine.indices_)(q,std::max(n,2*engine.indices_.size()));
+                auto* indices=engine.indices_.data();
+                auto* counts=engine.counts_.data();
+                auto* prefix=engine.prefix_.data();
+                auto* data=particles.get_content().data();
+                uint8_t* marked=nullptr;
+                if constexpr(same_species)marked=background.prepare_incident_marks(extent);
+                using atomic_count=sycl::atomic_ref<uint32_t,sycl::memory_order::relaxed,
+                    sycl::memory_scope::device,sycl::access::address_space::global_space>;
+                const std::array bases{std::get<I>(channels).incident.get_group().get_content().data()...};
+                const std::array extents{std::get<I>(channels).incident.get_group().extent()...};
+                auto cleared=q.fill(counts,uint32_t{},cells);
+                auto counted=q.submit([&](sycl::handler& h) {
+                    h.depends_on(cleared);
+                    h.parallel_for(sycl::range<1>(n),[=](sycl::id<1> item) {
+                        size_t id=item[0],c=channel_of(id);
+                        auto& [cell,pair]=inputs[c][id-offsets[c]];
+                        pair.second=nullptr;
+                        if(cell>=cells)return;
+                        if(foundation::endpoint_slot(bases[c],extents[c],pair.first)==extents[c]
+                            || !validator::is_valid(*pair.first)) {
+                            cell=UINT32_MAX;
+                            return;
+                        }
+                        atomic_count(counts[cell]).fetch_add(1);
+                        if constexpr(same_species)marked[pair.first-data]=1;
                     });
-                }).wait();
-                (std::get<I>(channels).buffer.resize(0),...);
+                });
+                acpp::algorithms::util::allocation_group scratch{engine.scan_cache_.get(),q.get_device()};
+                // Inclusive ends suffice: the first cell begins at zero.
+                auto scanned=acpp::algorithms::inclusive_scan(q,scratch,counts,counts+cells,prefix,{counted});
+                q.submit([&](sycl::handler& h) {
+                    h.depends_on(scanned);
+                    h.parallel_for(sycl::range<1>(n),[=](sycl::id<1> item) {
+                        size_t id=item[0],c=channel_of(id);
+                        auto cell=inputs[c][id-offsets[c]].first;
+                        if(cell>=cells)return;
+                        auto remaining=atomic_count(counts[cell]).fetch_sub(1);
+                        indices[prefix[cell]-remaining]=uint32_t(id);
+                    });
+                }).wait_and_throw();
+
+                std::random_device random;
+                const uint64_t seed=(uint64_t(random())<<32)|uint64_t(random());
+                const size_t shift=std::uniform_int_distribution<size_t>{0,extent-1}(random);
+                const psum::particle_container::detail::slot_permutation permute(extent,seed);
+                auto grid=engine.grid_;
+                q.parallel_for(sycl::range<1>(extent),[=](sycl::id<1> item) {
+                    size_t index=permute(item[0])+shift;
+                    if(index>=extent)index-=extent;
+                    if constexpr(same_species)if(marked[index])return;
+                    auto& p=data[index];
+                    if(!validator::is_valid(p))return;
+                    auto pos=foundation::projected_position<decltype(grid)::Dimension,background_tag>(
+                        psum::tag::get<psum::tag::property::position>(p));
+                    if(!grid.inGrid(pos))return;
+                    auto cell=grid.c2i(grid.nC(pos));
+                    auto begin=cell ? prefix[cell-1] : 0;
+                    auto size=prefix[cell]-begin;
+                    atomic_count ticket(counts[cell]);
+                    if(ticket.load()>=size)return;
+                    auto k=ticket.fetch_add(1);
+                    if(k>=size)return;
+                    auto id=indices[begin+k];
+                    auto assign=[&]<size_t J>() {
+                        if(id>=offsets[J+1])return false;
+                        inputs[J][id-offsets[J]].second.second=&p;
+                        return true;
+                    };
+                    (void)(assign.template operator()<I>() || ...);
+                }).wait_and_throw();
+
+                q.submit([&](sycl::handler& h) {
+                    auto collide=std::tuple{std::get<I>(channels).make_collision(h)...};
+                    std::apply([&](const auto&... args) {
+                        h.parallel_for(sycl::range<1>(n),[=](sycl::id<1> item) {
+                            size_t id=item[0],c=channel_of(id);
+                            auto& pair=inputs[c][id-offsets[c]].second;
+                            if(!pair.second)return;
+                            auto execute=[&]<size_t J>() {
+                                if(c==J)std::get<J>(collide)(pair,args...);
+                            };
+                            (execute.template operator()<I>(),...);
+                        });
+                    },segment.collision_args(h));
+                }).wait_and_throw();
+                request_counts::clear(engine,sizes.has_value(),buffers);
             }(std::index_sequence_for<Channel...>{});
         }
+    }
+
+    // Standalone callbacks take just the pair.
+    template<class Background,class... Channel>
+    void deal(Background& background,std::tuple<Channel...> channels) {
+        deal(background,foundation::pairing_segment{std::move(channels),
+            [](sycl::handler&) { return std::tuple{}; }});
     }
 
     namespace foundation {
@@ -180,8 +227,6 @@ namespace psum::particle_collision {
         auto pair_collision_body(sycl::handler& h,ContextType& ctx) {
             using incident_tag=incident_species_of<CollisionType>;
             using background_tag=background_species_of<CollisionType>;
-            auto acc=ctx.get_access(h);
-            sycl::stream warnings(1024,128,h);
             auto& first = ctx.template get<incident_tag>();
             auto& second = ctx.template get<background_tag>();
             auto incident = first.get_particle_access(h);
@@ -198,7 +243,7 @@ namespace psum::particle_collision {
             };
             auto record_first = slot_recorder.template operator()<incident_tag>(first);
             auto record_second = slot_recorder.template operator()<background_tag>(second);
-            return [=](auto payload){
+            return [=](auto payload,const auto& acc,const sycl::stream& warnings) {
                 const auto first_slot=foundation::endpoint_slot(incident.data,incident.extent,payload.first);
                 const auto second_slot=foundation::endpoint_slot(background.data,background.extent,payload.second);
                 if(first_slot==incident.extent || second_slot==background.extent)return;
@@ -229,12 +274,15 @@ namespace psum::particle_collision {
             auto bind=[&]<class Channel>() {
                 auto& channel=step.template get<Channel>();
                 return bind_pairing_channel<same_species_channel<Channel>::value>(
-                    channel.engine,channel.buffer,step.template get<incident_species_of<Channel>>(),
+                    channel.buffer,step.template get<incident_species_of<Channel>>(),
                     [&step](sycl::handler& h) {
                         return pair_collision_body<Channel,CheckValidity>(h,step);
                     });
             };
-            return std::tuple{bind.template operator()<Collision>()...};
+            auto collision_args=[&step](sycl::handler& h) {
+                return std::tuple{step.get_access(h),sycl::stream(1024,128,h)};
+            };
+            return pairing_segment{std::tuple{bind.template operator()<Collision>()...},collision_args};
         }
 
         template<class BackgroundTag,class ContextType,class... Collision>
@@ -295,17 +343,29 @@ namespace psum::particle_collision {
                 buffer.reserve(required_capacity(initial_count));
         });
 
-        tag::foundation::for_each_type<collision_types>([&]<class Channel> {
+        auto reserve_requests=[&]<class Channel>(size_t pending) {
             using incident_tag=foundation::incident_species_of<Channel>;
             auto& buffer=ctx.template get<Channel>().buffer;
-            const size_t pending=buffer.size();
             const size_t capacity=buffer.capacity();
             // Extent is a host-only upper bound; count live particles only if it does not fit.
             if(pending+ctx.template get<incident_tag>().get_group().extent()<=capacity)return;
             const size_t required=pending+initial_count.template operator()<incident_tag>();
             if(required>capacity)
                 buffer.reserve(std::max(required,capacity+capacity/2));
-        });
+        };
+        [&]<class... Channel>(std::tuple<Channel...>*) {
+            using request_counts=foundation::request_count_batch;
+            if constexpr(sizeof...(Channel)>=request_counts::minimum_channels) {
+                using first=std::tuple_element_t<0,std::tuple<Channel...>>;
+                auto& lead=ctx.template get<typename first::background_species_tag>().engine;
+                if(auto counts=request_counts::read(lead,std::array{&ctx.template get<Channel>().buffer...})) {
+                    size_t index=0;
+                    (reserve_requests.template operator()<Channel>((*counts)[index++]),...);
+                    return;
+                }
+            }
+            (reserve_requests.template operator()<Channel>(ctx.template get<Channel>().buffer.size()),...);
+        }(static_cast<collision_types*>(nullptr));
         foundation::collision_step_context<ContextType> step{ctx,dt};
         execute_incident_collisions<all_channels>(step,dt);
         using backgrounds=typename foundation::collision_model_types<collision_types>::background_tuple;

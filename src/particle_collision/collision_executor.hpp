@@ -71,7 +71,7 @@ public:
 template<class Tuple>struct collision_request_executor;
 template<class... CollisionTypes>struct collision_request_executor<std::tuple<CollisionTypes...>> {
     template<size_t I=0,class Particle,class ContextAcc>
-    static void enqueue(size_t selected,Particle& p,const ContextAcc& ctx,double probability) {
+    static void enqueue(size_t selected,Particle& p,const ContextAcc& ctx) {
         if constexpr(I<sizeof...(CollisionTypes)) {
             if(I==selected) {
                 using Collision=std::tuple_element_t<I,std::tuple<CollisionTypes...>>;
@@ -81,16 +81,16 @@ template<class... CollisionTypes>struct collision_request_executor<std::tuple<Co
                 auto pos=projected_position<decltype(field)::Dimension,typename Collision::background_species_tag>(
                     psum::tag::get<psum::tag::property::position>(p));
                 if(grid.inGrid(pos))
-                    buffer.push_back({uint32_t(grid.c2i(grid.nC(pos))),{&p,nullptr,probability}});
-            } else enqueue<I+1>(selected,p,ctx,probability);
+                    buffer.push_back({uint32_t(grid.c2i(grid.nC(pos))),{&p,nullptr}});
+            } else enqueue<I+1>(selected,p,ctx);
         }
     }
     template<class Particle,class ContextAcc>
     static void execute(Particle& p,const ContextAcc& ctx) {
         static_assert((requires {
-            { CollisionTypes::request_probability(p,ctx) } -> std::same_as<double>;
-        } && ...), "DPMCC collision must provide request_probability(p,ctx) returning double");
-        double probabilities[]{CollisionTypes::request_probability(p,ctx)...};
+            { CollisionTypes::request_probability(ctx) } -> std::same_as<double>;
+        } && ...), "DPMCC collision must provide request_probability(ctx) returning double");
+        double probabilities[]{CollisionTypes::request_probability(ctx)...};
         double total=0;
         for(double probability:probabilities) {
             if(!sycl::isfinite(probability) || probability<0 || probability>1)return;
@@ -104,7 +104,7 @@ template<class... CollisionTypes>struct collision_request_executor<std::tuple<Co
         for(size_t i=0;i<sizeof...(CollisionTypes);++i) {
             sum+=probabilities[i];
             if(r<sum) {
-                enqueue(i,p,ctx,probabilities[i]);
+                enqueue(i,p,ctx);
                 return;
             }
         }
@@ -141,7 +141,7 @@ void execute_pair(Payload& pair,const ContextAcc& ctx,const sycl::stream& warnin
         if(N<2)return;
         factor=0.5*(1.0-1.0/double(N));
     }
-    double p=factor*sigma*speed*density*ctx.dt/pair.request_probability;
+    double p=factor*sigma*speed*density*ctx.dt/CollisionType::request_probability(ctx);
     if(!sycl::isfinite(p)||p<0)warnings << "warning: invalid DPMCC pair probability\n";
     else {
         if(p>1){warnings << "warning: DPMCC pair probability exceeds 1; clipped p=" << p << "\n";p=1;}
