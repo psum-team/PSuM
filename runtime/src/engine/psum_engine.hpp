@@ -27,6 +27,7 @@
 #include "managers/particle_vector_manager.hpp"
 #include "poisson/poisson.hpp"
 #include "poisson/poisson_body.hpp"
+#include "material/material_manager.hpp"
 
 namespace psum_runtime {
 
@@ -180,20 +181,20 @@ namespace psum_runtime {
         // ---------- poisson solve ----------
         int poisson_init(const psum_opt_poisson_desc& p) {
             if (!p.bc_kinds || !p.grid) return null_argument("bc_kinds or grid");
-            if (p.body_count < 0 || p.conductor_body_count < 0 || p.dielectric_body_count < 0)
+            if (p.bodies.count < 0 || p.conductor_body_count < 0 || p.dielectric_body_count < 0)
                 return fail_.report(PSUM_ERR_ARG, "body_count, conductor_body_count and dielectric_body_count cannot be negative");
             // the 1d slot takes no body: said here, before any file is read
             if (p.solver_kind == PSUM_POISSON_1D
-                && (p.body_count || p.conductor_body_count || p.dielectric_body_count)) {
+                && (p.bodies.count || p.conductor_body_count || p.dielectric_body_count)) {
                 return fail_.report(PSUM_ERR_UNSUPPORTED, "the 1d slot takes no body: bodies are for the 2d and 3d slots");
             }
             // the bodies are read here; conductor and dielectric bodies refer to them by index
             poisson::body_cond bodyc;
             bodyc.mapping = p.body_mapping;
             bodyc.slice_z = p.body_slice_z;
-            for (int i = 0; i < p.body_count; i++) {
-                if (!p.bodies || !p.bodies[i].file) return null_argument("bodies or bodies[i].file");
-                const psum_opt_poisson_body_desc& b = p.bodies[i];
+            for (int i = 0; i < p.bodies.count; i++) {
+                if (!p.bodies.items || !p.bodies.items[i].file) return null_argument("bodies.items or bodies.items[i].file");
+                const psum_opt_stl_geometry& b = p.bodies.items[i];
                 // the failure is about the file of this body, and says why
                 auto failed = [&](int code, const char* why) { return fail_.report(psum_status(code), std::string("the file '") + b.file + "': " + why); };
                 std::array<double, 3> translate = {0.0, 0.0, 0.0};
@@ -418,8 +419,10 @@ namespace psum_runtime {
                     particle_operation_dispatch::constants<typename Universe::template particle<D>> k;
                     const int need = push_constants(k, grp, d.species, 0.0, d.deposit_field != nullptr, d.deposit_weight, why);
                     if (need) return need;
-                    return particle_operation_dispatch::drift_one<Universe, D>(mng_, d.species, grp, k, d.e_id, d.dt,
-                                                                        d.deposit_field);
+                    return push_of<D>(d.species, grp.size(), why,
+                        [&](auto& router) { return particle_operation_dispatch::drift_one<Universe, D>(mng_, d.species, grp, k, d.e_id, d.dt,
+                                                                                                    d.deposit_field, router); },
+                        [&] { return particle_operation_dispatch::drift_one<Universe, D>(mng_, d.species, grp, k, d.e_id, d.dt, d.deposit_field); });
                 });
             });
         }
@@ -437,7 +440,10 @@ namespace psum_runtime {
                 particle_operation_dispatch::constants<typename Universe::template particle<Dim>> k;
                 const int need = push_constants(k, grp, d.species, d.q_m, d.deposit_field != nullptr, d.deposit_weight, why);
                 if (need) return need;
-                return particle_operation_dispatch::leapfrog_one<Universe, Dim>(mng_, d.species, grp, f, k, d.e_id, d.dt, d.deposit_field);
+                return push_of<Dim>(d.species, grp.size(), why,
+                    [&](auto& router) { return particle_operation_dispatch::leapfrog_one<Universe, Dim>(mng_, d.species, grp, f, k, d.e_id, d.dt,
+                                                                                                d.deposit_field, router); },
+                    [&] { return particle_operation_dispatch::leapfrog_one<Universe, Dim>(mng_, d.species, grp, f, k, d.e_id, d.dt, d.deposit_field); });
             });
         }
 
@@ -459,8 +465,10 @@ namespace psum_runtime {
                 if (need) return need;
                 // B was looked up above: its dispatch speaks into why with the rest
                 return field_manager_.dispatch_field(d.b_field, why, [&](auto& bf) {
-                    return particle_operation_dispatch::boris_one<Universe, Dim>(mng_, d.species, grp, ef, bf, k,
-                                                                               d.e_id, d.b_id, d.dt, d.deposit_field);
+                    return push_of<Dim>(d.species, grp.size(), why,
+                        [&](auto& router) { return particle_operation_dispatch::boris_one<Universe, Dim>(mng_, d.species, grp, ef, bf, k, d.e_id, d.b_id,
+                                                                                                   d.dt, d.deposit_field, router); },
+                        [&] { return particle_operation_dispatch::boris_one<Universe, Dim>(mng_, d.species, grp, ef, bf, k, d.e_id, d.b_id, d.dt, d.deposit_field); });
                 });
             });
         }
@@ -567,6 +575,51 @@ namespace psum_runtime {
             });
         }
 
+        // ---------------- the material set: one per engine ----------------
+        int material_init(const psum_opt_material_set_desc* d) {
+            if (!d) return null_argument("set");
+            if (materials_.built()) return fail_.report(PSUM_ERR_EXISTS, "the engine has a material set already: one per engine");
+            const material::claim_fn claim = [&](failure& f, const std::vector<std::string>& names) { return claim_doubles(names, f); };
+            return materials_.init(fail_, *d, scalar_manager_, q_, claim);
+        }
+        // the species pushed as populations of the material set's boundaries, each with its population
+        int population_register(const psum_obj_species_desc* species, const int* populations, int count) {
+            if (!species || !populations) return null_argument("species or populations");
+            return materials_.register_populations(fail_, species, populations, count, species_manager_);
+        }
+        int material_collected_get(int material, int population, psum_material_collected* out) {
+            if (!out) return null_argument("out");
+            if (!materials_.built()) return fail_.report(PSUM_ERR_NOT_FOUND, "the engine has no material set");
+            return materials_.collected(material, population, out, fail_);
+        }
+        int material_collected_reset(int material, int population) {
+            if (!materials_.built()) return fail_.report(PSUM_ERR_NOT_FOUND, "the engine has no material set");
+            return materials_.reset_collected(material, population, fail_);
+        }
+
+        template <int Dim, typename WithBoundary, typename Free>
+        int push_of(const char* species, size_t count, failure& f, WithBoundary&& with_boundary, Free&& free) {
+            if constexpr (Dim < 2) return free();   // a material set takes 2d and 3d species only
+            else {
+                if (!materials_.before_push(species, count, scalar_manager_)) return free();
+                const int done = with_boundary(materials_.template router<Dim>());
+                const int after = material_after_push<Dim>(species, f);
+                return after ? after : done;
+            }
+        }
+        
+        template <int Dim>
+        int material_after_push(const char* species, failure& f) {
+            const char* const atom = materials_.atom_species(Dim);
+            if (!atom) return PSUM_OK;
+            return species_manager_.dispatch_species(atom, f, [&](auto dc, auto& atoms_group) -> int {
+                // the atom species is of the ions' dimension (so it was registered): the other dimensions are not it
+                if constexpr (decltype(dc)::value == Dim)
+                    materials_.template after_push<Dim>(species, [&](auto& atoms) { atoms_group.template insert<false>(atoms); });
+                return PSUM_OK;
+            });
+        }
+
         // ---------------- an engine as a file, and back ----------------
         // one mas file with every object the families hold, each under object_manager's key
         int save_all(const char* path) {
@@ -658,6 +711,7 @@ namespace psum_runtime {
         field_operation<Universe> field_operation_;   // numerical work on fields
         particle_vector_manager<Universe> particle_vector_manager_;   // vector<P> and device_vector<P> objects: the form particles are inserted in
         species_manager<Universe> species_manager_;
+        material::material_set<Universe> materials_;   // the particle boundaries, once material_init built them
         scalar_manager scalar_manager_;           // named int / double values
         poisson::slots poisson_slots_;
 

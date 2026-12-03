@@ -167,6 +167,14 @@ namespace particle_operation_dispatch {
     using leave_acc_t = psum::particle_container::device_vector_acc<
         typename Universe::template particle<Dim>>;
 
+    // The particle boundaries of a push: the router of the species' dimension when the species is one of
+    // the material set's populations (Router), or none (void), and the push is free. What a kernel takes of it
+    template <typename Router>
+    auto boundary_access(Router* router, sycl::handler& h) {
+        if constexpr (std::is_void_v<Router>) return 0;
+        else return router->get_access(h);
+    }
+
     // true = may deposit; false = was invalidated (and must be skipped).
     template <typename Validator, int Id, typename Universe, int Dim, int GDim>
     bool deposit_allowed(typename Universe::template particle<Dim>& p,
@@ -215,10 +223,10 @@ namespace particle_operation_dispatch {
     // ---------- drift: one family with leapfrog/boris, no field read.
     // With a deposit field it is the shared arm shape; without one the
     // plain x += v dt kernel runs (no gate: there is no grid to test).
-    template <typename Universe, int Dim, typename Group>
-    int drift_one(serialization::object_manager& mng, const char* species_name,
-                    Group& grp, const constants<typename Group::value_type>& k,
-                    int e_id, double dt, const char* deposit_name) {
+    template <typename Universe, int Dim, typename Group, typename Router>
+    int drift_one_impl(serialization::object_manager& mng, const char* species_name,
+                       Group& grp, const constants<typename Group::value_type>& k,
+                       int e_id, double dt, const char* deposit_name, Router* router) {
         using part_t = typename Group::value_type;
         auto& lv = leave_buffer_of<Universe, Dim>(mng, grp, species_name);
         auto run = [&](auto& df, bool want_dep) {
@@ -232,8 +240,12 @@ namespace particle_operation_dispatch {
             grp.for_each([&](sycl::handler& h) {                                  \
                 auto acc = df.get_access(h);                                      \
                 auto lv_acc = lv.get_access(h);                                   \
+                auto rt_acc = boundary_access(router, h);                         \
                 return [=](part_t& p) {                                           \
+                    std::array<double, 3> from;                                   \
+                    if constexpr (!std::is_void_v<Router>) from = particle_operation::where(p); \
                     particle_operation::drift(p, dt);                             \
+                    if constexpr (!std::is_void_v<Router>) if (particle_operation::taken<typename Group::validator>(rt_acc, from, p)) return; \
                     if (want_dep &&                                               \
                         deposit_allowed<typename Group::validator, i, Universe, Dim>(p, bnd, &lv_acc))       \
                         particle_operation::deposit<e_strategy_at<i, Universe::e_order>>( \
@@ -268,6 +280,21 @@ namespace particle_operation_dispatch {
         }
         auto& dum = dummy_dep<Dim>(mng, grp.get_content().get_queue());
         return run(dum, false);
+    }
+    template <typename Universe, int Dim, typename Group>
+    int drift_one(serialization::object_manager& mng, const char* species_name,
+                    Group& grp, const constants<typename Group::value_type>& k,
+                    int e_id, double dt, const char* deposit_name) {
+        return drift_one_impl<Universe, Dim, Group, void>(mng, species_name, grp, k, e_id, dt, deposit_name, nullptr);
+    }
+    // the same move, through the particle boundaries of the species: what a particle meets on its way is
+    // dealt with first; one that a surface took is done with (no gate, no deposit, not a departure), one
+    // that was turned back goes on to the gate and the deposit as any other
+    template <typename Universe, int Dim, typename Group, typename Router>
+    int drift_one(serialization::object_manager& mng, const char* species_name,
+                    Group& grp, const constants<typename Group::value_type>& k,
+                    int e_id, double dt, const char* deposit_name, Router& router) {
+        return drift_one_impl<Universe, Dim, Group, Router>(mng, species_name, grp, k, e_id, dt, deposit_name, &router);
     }
 
     // ---------- batch append + deposit: candidates are gated first —
@@ -350,9 +377,13 @@ namespace particle_operation_dispatch {
                 auto acc = f.get_access(h);                                                 \
                 auto d_acc = dref.get_access(h);                                            \
                 auto lv_acc = lv.get_access(h);                                             \
+                auto rt_acc = boundary_access(router, h);                                   \
                 return [=](part_t& p) {                                  \
+                    std::array<double, 3> from;                                                           \
+                    if constexpr (!std::is_void_v<Router>) from = particle_operation::where(p);           \
                     particle_operation::leapfrog<e_strategy_at<i, Universe::e_order>>(                    \
                         p, acc, k.q_m_of(p), dt);                                                   \
+                        if constexpr (!std::is_void_v<Router>) if (particle_operation::taken<typename Group::validator>(rt_acc, from, p)) return; \
                     if (deposit_allowed<typename Group::validator, i, Universe, Dim>(p, bnd, &lv_acc) && want_dep)          \
                         particle_operation::deposit<e_strategy_at<i, Universe::e_order>>(                 \
                             p, d_acc, k.weight_charge_of(p));                                      \
@@ -364,11 +395,11 @@ namespace particle_operation_dispatch {
 
 
     // ---------- leapfrog: E-only kick + drift, runtime-fused deposit
-    template <typename Universe, int Dim, typename Group, typename EField>
-    int leapfrog_one(serialization::object_manager& mng, const char* species_name,
+    template <typename Universe, int Dim, typename Group, typename EField, typename Router>
+    int leapfrog_one_impl(serialization::object_manager& mng, const char* species_name,
                         Group& grp,
                         EField& f, const constants<typename Group::value_type>& k,
-                        int e_id, double dt, const char* deposit_name) {
+                        int e_id, double dt, const char* deposit_name, Router* router) {
         using part_t = typename Group::value_type;
         switch (e_id) {
             PSUM_PD_E_ARM(0) PSUM_PD_E_ARM(1)
@@ -376,6 +407,21 @@ namespace particle_operation_dispatch {
 #undef PSUM_PD_E_ARM
         }
         return PSUM_ERR_NOT_FOUND;
+    }
+    template <typename Universe, int Dim, typename Group, typename EField>
+    int leapfrog_one(serialization::object_manager& mng, const char* species_name,
+                        Group& grp,
+                        EField& f, const constants<typename Group::value_type>& k,
+                        int e_id, double dt, const char* deposit_name) {
+        return leapfrog_one_impl<Universe, Dim, Group, EField, void>(mng, species_name, grp, f, k, e_id, dt, deposit_name, nullptr);
+    }
+    // the same move, through the particle boundaries of the species
+    template <typename Universe, int Dim, typename Group, typename EField, typename Router>
+    int leapfrog_one(serialization::object_manager& mng, const char* species_name,
+                        Group& grp,
+                        EField& f, const constants<typename Group::value_type>& k,
+                        int e_id, double dt, const char* deposit_name, Router& router) {
+        return leapfrog_one_impl<Universe, Dim, Group, EField, Router>(mng, species_name, grp, f, k, e_id, dt, deposit_name, &router);
     }
 
 #define PSUM_PD_D_ARM(i)                                                                    \
@@ -414,24 +460,24 @@ namespace particle_operation_dispatch {
 #define PSUM_PD_E2B_ARM(i)                                                                  \
     case i:                                                                                 \
         if constexpr (e_combo_ok<i, Dim, EField::Dimension, EField::QuantitySize>())        \
-            return boris_b_part<i, Universe, Dim, Group>(mng, species_name, grp, ef, bf, k, b_id,           \
-                                                         dt, deposit_name);                            \
+            return boris_b_part<i, Universe, Dim, Group, Router>(mng, species_name, grp, ef, bf, k,        \
+                                                                b_id, dt, deposit_name, router);           \
         else                                                                                \
             return PSUM_ERR_NOT_FOUND;
 
-    template <int e_id_constant, typename Universe, int Dim, typename Group,
+    template <int e_id_constant, typename Universe, int Dim, typename Group, typename Router,
                 typename EField, typename BField>
     int boris_b_part(serialization::object_manager& mng, const char* species_name,
                         Group& grp,
                         EField& ef, BField& bf, const constants<typename Group::value_type>& k,
-                        int b_id, double dt, const char* deposit_name);
+                        int b_id, double dt, const char* deposit_name, Router* router);
 
     // ---------- boris: E + B rotation push, runtime-fused deposit
-    template <typename Universe, int Dim, typename Group, typename EField, typename BField>
-    int boris_one(serialization::object_manager& mng, const char* species_name,
+    template <typename Universe, int Dim, typename Group, typename EField, typename BField, typename Router>
+    int boris_one_impl(serialization::object_manager& mng, const char* species_name,
                     Group& grp,
                     EField& ef, BField& bf, const constants<typename Group::value_type>& k,
-                    int e_id, int b_id, double dt, const char* deposit_name) {
+                    int e_id, int b_id, double dt, const char* deposit_name, Router* router) {
         using part_t = typename Group::value_type;
         switch (e_id) {
             PSUM_PD_E2B_ARM(0) PSUM_PD_E2B_ARM(1)
@@ -439,6 +485,21 @@ namespace particle_operation_dispatch {
 #undef PSUM_PD_E2B_ARM
         }
         return PSUM_ERR_NOT_FOUND;
+    }
+    template <typename Universe, int Dim, typename Group, typename EField, typename BField>
+    int boris_one(serialization::object_manager& mng, const char* species_name,
+                    Group& grp,
+                    EField& ef, BField& bf, const constants<typename Group::value_type>& k,
+                    int e_id, int b_id, double dt, const char* deposit_name) {
+        return boris_one_impl<Universe, Dim, Group, EField, BField, void>(mng, species_name, grp, ef, bf, k, e_id, b_id, dt, deposit_name, nullptr);
+    }
+    // the same move, through the particle boundaries of the species
+    template <typename Universe, int Dim, typename Group, typename EField, typename BField, typename Router>
+    int boris_one(serialization::object_manager& mng, const char* species_name,
+                    Group& grp,
+                    EField& ef, BField& bf, const constants<typename Group::value_type>& k,
+                    int e_id, int b_id, double dt, const char* deposit_name, Router& router) {
+        return boris_one_impl<Universe, Dim, Group, EField, BField, Router>(mng, species_name, grp, ef, bf, k, e_id, b_id, dt, deposit_name, &router);
     }
 
 #define PSUM_PD_B_ARM(i)                                                                    \
@@ -467,11 +528,15 @@ namespace particle_operation_dispatch {
                 auto b_acc = bf.get_access(h);                                              \
                 auto d_acc = dref.get_access(h);                                            \
                 auto lv_acc = lv.get_access(h);                                             \
+                auto rt_acc = boundary_access(router, h);                                   \
                 return [=](part_t& p) {                                  \
+                    std::array<double, 3> from;                                                           \
+                    if constexpr (!std::is_void_v<Router>) from = particle_operation::where(p);           \
                     particle_operation::boris<push_strategy<                                              \
                         e_strategy_at<e_id_constant, Universe::e_order>,                    \
                         b_strategy_at<i, Universe::b_order>>>(                              \
                         p, e_acc, b_acc, k.q_m_of(p), dt);                                          \
+                        if constexpr (!std::is_void_v<Router>) if (particle_operation::taken<typename Group::validator>(rt_acc, from, p)) return; \
                     if (deposit_allowed<typename Group::validator, e_id_constant, Universe, Dim>(p, bnd, &lv_acc) &&        \
                         want_dep)                                                           \
                         particle_operation::deposit<e_strategy_at<e_id_constant,                          \
@@ -483,12 +548,12 @@ namespace particle_operation_dispatch {
         } else                                                                              \
             return PSUM_ERR_NOT_FOUND;
 
-    template <int e_id_constant, typename Universe, int Dim, typename Group,
+    template <int e_id_constant, typename Universe, int Dim, typename Group, typename Router,
                 typename EField, typename BField>
     int boris_b_part(serialization::object_manager& mng, const char* species_name,
                         Group& grp,
                         EField& ef, BField& bf, const constants<typename Group::value_type>& k,
-                        int b_id, double dt, const char* deposit_name) {
+                        int b_id, double dt, const char* deposit_name, Router* router) {
         using part_t = typename Group::value_type;
         switch (b_id) {
             PSUM_PD_B_ARM(0) PSUM_PD_B_ARM(1)

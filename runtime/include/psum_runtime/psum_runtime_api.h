@@ -144,11 +144,18 @@ typedef struct psum_particles_export {
     uint32_t* random_seed;       /* count values, or NULL */
 } psum_particles_export;
 
-typedef struct psum_opt_poisson_body_desc {
+/* an STL geometry*/
+typedef struct psum_opt_stl_geometry {
     const char* file;            /* STL file, ascii or binary */
     double scale;                /* vertex multiplier, 0 or 1 = as is */
     const double* translate;     /* 3 doubles, or NULL */
-} psum_opt_poisson_body_desc;
+} psum_opt_stl_geometry;
+
+/* stl geometries as a list, referred to by index: by a poisson body, by a material */
+typedef struct psum_opt_stl_geometries {
+    const psum_opt_stl_geometry* items;   /* count entries, or NULL */
+    int count;
+} psum_opt_stl_geometries;
 
 typedef struct psum_opt_poisson_conductor_body_desc {
     int body;                    /* index into psum_opt_poisson_desc.bodies */
@@ -171,8 +178,7 @@ typedef struct psum_opt_poisson_desc {
     const char* options;         /* NULL/"" = defaults */
     double epsilon;              /* permittivity outside the dielectric bodies */
     /* bodies are for the 2d and 3d slots. The 1d slot takes none */
-    const psum_opt_poisson_body_desc* bodies;                       /* body_count entries, or NULL */
-    int body_count;
+    psum_opt_stl_geometries bodies;           /* the geometries; conductor and dielectric bodies refer to them by index */
     const psum_opt_poisson_conductor_body_desc* conductor_bodies;   /* conductor_body_count entries, or NULL */
     int conductor_body_count;
     const psum_opt_poisson_dielectric_body_desc* dielectric_bodies; /* dielectric_body_count entries, or NULL */
@@ -180,6 +186,42 @@ typedef struct psum_opt_poisson_desc {
     int body_mapping;
     double body_slice_z;
 } psum_opt_poisson_desc;
+
+/* one material: a kind with its parameters, on one stl file (its index into the set's stls) */
+typedef struct psum_opt_material_desc {
+    int kind;                    /* PSUM_MATERIAL_* */
+    int diffuse_policy;          /* PSUM_DIFFUSE_*: how an atom leaves it */
+    const char* wall_temperature_name;
+    double wall_temperature;
+    const char* voltage_threshold_name;
+    double voltage_threshold;
+    int stl;                     /* index into psum_opt_material_set_desc.stls: the file that is this material */
+} psum_opt_material_desc;
+
+/* the engine's one material set: the stl files and the materials on them. */
+typedef struct psum_opt_material_set_desc {
+    psum_opt_stl_geometries stls;               /* the surfaces: a file each; the materials refer to them by index */
+    const psum_opt_material_desc* materials;    /* material_count entries, each on one of the files */
+    int material_count;
+} psum_opt_material_set_desc;
+
+/* what one (material, population) has collected */
+typedef struct psum_material_collected {
+    double count;                /* particles */
+    double charge;               /* sum of weight x charge */
+    double mass;                 /* sum of weight x mass */
+    double momentum[3];          /* sum of weight x mass x velocity */
+    double energy;               /* sum of weight x ½ m v² */
+} psum_material_collected;
+
+/* builds the material set: one per engine. */
+int psum_engine_particle_boundary_init(psum_engine_t engine, const psum_opt_material_set_desc* set);
+
+/* those species will work with particle boundary in push. */
+int psum_engine_population_register(psum_engine_t engine, const psum_obj_species_desc* species, const int* populations, int count);
+
+int psum_engine_material_collected_get(psum_engine_t engine, int material, int population, psum_material_collected* out);
+int psum_engine_material_collected_reset(psum_engine_t engine, int material, int population);
 
 /* shape of one field, filled by the runtime */
 typedef struct psum_field_shape {

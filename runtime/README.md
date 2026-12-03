@@ -23,7 +23,7 @@
 [x] standard PIC deposit and push
 [x] basic poisson solver config
 [x] generic poisson solver config
-[] limited and practical material-set and generic particle boundary geometry
+[x] limited and practical material-set and generic particle boundary geometry
 [] limited and practical MCC module catalogue
 [] limited DSMC module catalogue
 

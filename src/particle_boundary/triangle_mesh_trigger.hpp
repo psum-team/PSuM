@@ -286,12 +286,12 @@ namespace particle_boundary {
                 double minz = sycl::fmin(trig.p1z, sycl::fmin(trig.p2z, trig.p3z));
                 double maxz = sycl::fmax(trig.p1z, sycl::fmax(trig.p2z, trig.p3z));
                 
-                int I0 = static_cast<int>(sycl::floor((minx - x0_) * r_dx_));
-                int J0 = static_cast<int>(sycl::floor((miny - y0_) * r_dy_));
-                int K0 = static_cast<int>(sycl::floor((minz - z0_) * r_dz_));
-                int I1 = static_cast<int>(sycl::ceil((maxx - x0_) * r_dx_));
-                int J1 = static_cast<int>(sycl::ceil((maxy - y0_) * r_dy_));
-                int K1 = static_cast<int>(sycl::ceil((maxz - z0_) * r_dz_));
+                int I0 = static_cast<int>(sycl::floor((minx - x0_) * r_dx_ - 1e-9));
+                int J0 = static_cast<int>(sycl::floor((miny - y0_) * r_dy_ - 1e-9));
+                int K0 = static_cast<int>(sycl::floor((minz - z0_) * r_dz_ - 1e-9));
+                int I1 = static_cast<int>(sycl::ceil((maxx - x0_) * r_dx_ + 1e-9));
+                int J1 = static_cast<int>(sycl::ceil((maxy - y0_) * r_dy_ + 1e-9));
+                int K1 = static_cast<int>(sycl::ceil((maxz - z0_) * r_dz_ + 1e-9));
 
                 I0 = I0 < 0 ? 0 : (I0 >= I_ ? I_ - 1 : I0);
                 I1 = I1 < 0 ? 0 : (I1 >= I_ ? I_ - 1 : I1);
@@ -320,7 +320,8 @@ namespace particle_boundary {
                                 trig.p1x, trig.p1y, trig.p1z,
                                 trig.p2x, trig.p2y, trig.p2z,
                                 trig.p3x, trig.p3y, trig.p3z,
-                                bx0, by0, bz0, bx1, by1, bz1
+                                bx0 - 1e-9 * dx, by0 - 1e-9 * dy, bz0 - 1e-9 * dz,
+                                bx1 + 1e-9 * dx, by1 + 1e-9 * dy, bz1 + 1e-9 * dz
                             )) {
                                 // NOT triangles[t_id] !!
                                 // because trig is not triangles[t_id].data_

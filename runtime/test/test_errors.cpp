@@ -371,11 +371,11 @@ int main() {
     CHK(psum_engine_field_create(e, &fdrho, &pg) == PSUM_OK && psum_engine_field_create(e, &fdphi, &pg) == PSUM_OK, 1);
     CHK(psum_engine_field_create(e, &fhphi, &pg), PSUM_OK);
     const int periodic[4] = {0, 0, 0, 0};
-    const psum_opt_poisson_body_desc body[] = {{stl, 0.0, nullptr}};
+    const psum_opt_stl_geometry body[] = {{stl, 0.0, nullptr}};
     const psum_opt_poisson_conductor_body_desc conductor[] = {{0, "cube", 5.0}};
     psum_opt_poisson_desc pd{};
     pd.solver_kind = PSUM_POISSON_2D_CARTESIAN; pd.bc_kinds = periodic; pd.grid = "pg"; pd.epsilon = 1.0;
-    pd.bodies = body; pd.body_count = 1; pd.conductor_bodies = conductor; pd.conductor_body_count = 1;
+    pd.bodies.items = body; pd.bodies.count = 1; pd.conductor_bodies = conductor; pd.conductor_body_count = 1;
     CHK(psum_engine_poisson_init(e, &pd), PSUM_OK);                  // the backend NULL is the native one
     // the two sides do not mix, and rho and phi are double scalar fields of one dimension
     forget(e);   // the words read next are this call's alone
@@ -398,11 +398,11 @@ int main() {
     const int dirichlet[2] = {1, 1};
     psum_opt_poisson_desc pd1{};
     pd1.solver_kind = PSUM_POISSON_1D; pd1.bc_kinds = dirichlet; pd1.grid = "pg1"; pd1.epsilon = 1.0;
-    const psum_opt_poisson_body_desc pb[] = {{stl, 0.0, nullptr}};
+    const psum_opt_stl_geometry pb[] = {{stl, 0.0, nullptr}};
     const psum_opt_poisson_conductor_body_desc pc[] = {{0, "one", 1.0}};
-    pd1.bodies = pb; pd1.body_count = 1; pd1.conductor_bodies = pc; pd1.conductor_body_count = 1;
+    pd1.bodies.items = pb; pd1.bodies.count = 1; pd1.conductor_bodies = pc; pd1.conductor_body_count = 1;
     CHK(psum_engine_poisson_init(e, &pd1), E(UNSUPPORTED, NONE));    // the 1d slot takes no body: said before the slot is looked at
-    pd1.bodies = nullptr; pd1.body_count = 0; pd1.conductor_bodies = nullptr; pd1.conductor_body_count = 0;
+    pd1.bodies.items = nullptr; pd1.bodies.count = 0; pd1.conductor_bodies = nullptr; pd1.conductor_body_count = 0;
     CHK(psum_engine_poisson_init(e, &pd1), PSUM_OK);                 // the slot was left free
     pd1.backend = "";
     CHK(psum_engine_poisson_init(e, &pd1), E(EXISTS, NONE));         // taken, whatever backend it names
@@ -446,7 +446,7 @@ int main() {
         const psum_opt_poisson_conductor_body_desc nothing[] = {{0, "void", NAN}};
         psum_opt_poisson_desc d8{};
         d8.solver_kind = PSUM_POISSON_2D_CARTESIAN; d8.bc_kinds = per; d8.grid = "g8"; d8.epsilon = 1.0;
-        d8.body_count = 1; d8.conductor_body_count = 1; d8.bodies = body; d8.conductor_bodies = nothing;
+        d8.bodies.count = 1; d8.conductor_body_count = 1; d8.bodies.items = body; d8.conductor_bodies = nothing;
         CHK_MSG_ENG(e8, psum_engine_poisson_init(e8, &d8), PSUM_ERR_ARG, "the conductor 'void' is given no value, and the engine holds no double of that name");
         psum_obj_scalar_desc none{};
         CHK(psum_engine_scalar_desc_get(e8, "void", &none), E(NOT_FOUND, SCALAR));     // and nothing was made
