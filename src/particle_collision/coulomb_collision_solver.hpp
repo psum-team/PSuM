@@ -1,11 +1,13 @@
 #ifndef PSUM_PARTICLE_COLLISION_COULOMB_COLLISION_SOLVER_HPP
 #define PSUM_PARTICLE_COLLISION_COULOMB_COLLISION_SOLVER_HPP
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <functional>
 #include <optional>
 #include <random>
+#include <type_traits>
 #include <vector>
 #include <algorithm>
 
@@ -131,6 +133,25 @@ class coulomb_collision_solver {
     using pos_tag = psum::tag::property::position;
     using random_seed_tag = psum::tag::property::random_seed;
 
+    static auto grid_position(const Particle& particle) {
+        const auto& pos = psum::tag::get<pos_tag>(particle);
+        if constexpr (field::foundation::array_like<decltype(pos), Dim>) {
+            return pos;
+        } else {
+            using Position = std::remove_cvref_t<decltype(pos)>;
+            static_assert(
+                std::is_same_v<Position, Eigen::Vector<float, Dim>> ||
+                std::is_same_v<Position, Eigen::RowVector<float, Dim>>,
+                "Coulomb particle position must be a float or double coordinate of the grid dimension");
+            // Promote every component without changing the stored particle state.
+            std::array<double, Dim> coordinate;
+            for (int d = 0; d < Dim; ++d) {
+                coordinate[d] = static_cast<double>(pos[d]);
+            }
+            return coordinate;
+        }
+    }
+
     // SplitMix64 finalizer gives successive pool index builds distinct permutation keys.
     static std::uint64_t mix(std::uint64_t x) {
         x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
@@ -206,7 +227,7 @@ private:
             q_.parallel_for(sycl::range<1>(n), [=](sycl::id<1> i) {
                 const auto& particle = data[i[0]];
                 if (!Validator<Particle>::is_valid(particle)) return;
-                const auto pos = psum::tag::get<pos_tag>(particle);
+                const auto pos = grid_position(particle);
                 if (grid.inGrid(pos)) counter(counts[grid.c2i(grid.nC(pos))]).fetch_add(1);
             }).wait();
         }
@@ -277,7 +298,7 @@ private:
                 const size_t index = k - view.begin;
                 const auto& particle = view.particles[index];
                 if (!Validator<Particle>::is_valid(particle)) return;
-                const auto pos = psum::tag::get<pos_tag>(particle);
+                const auto pos = grid_position(particle);
                 if (grid.inGrid(pos)) {
                     const auto c = static_cast<uint32_t>(grid.c2i(grid.nC(pos)));
                     slots[offsets[c] + counter(counts[c]).fetch_add(1)] = {index, s, c};

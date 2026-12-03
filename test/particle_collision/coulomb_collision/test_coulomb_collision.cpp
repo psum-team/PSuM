@@ -1,6 +1,7 @@
 #include <psum/psum.hpp>
 #include <cassert>
 #include <cmath>
+#include <iostream>
 #include <vector>
 
 using namespace psum::prelude;
@@ -219,7 +220,81 @@ void test_pair_relaxation() {
     }
 }
 
+template <int Dim, typename Position>
+void test_float_position_binning(sycl::queue& q) {
+    using FloatParticle = tagged_struct<
+        tag_bind<property::position, Position>,
+        tag_bind<property::species_id, int>,
+        tag_bind<property::random_seed, uint32_t>
+    >;
+    using FloatSolver =
+        psum::particle_collision::coulomb_collision_solver<FloatParticle, pos_x_nan_is_invalid, Dim>;
+    const std::vector<double> lower(Dim, 0.), upper(Dim, 1.);
+    const std::vector<int> cells(Dim, 2);
+    psum::field::simple_grid<Dim> grid(lower, upper, cells);
+    particle_group<FloatParticle, pos_x_nan_is_invalid> group(q);
+    psum::field::device_field<Dim, psum::field::var_loc::cellCentered, double> temperature(q, grid);
+    temperature.setConstant(1.);
+
+    constexpr int cell_count = 1 << Dim;
+    std::vector<FloatParticle> input;
+    auto add_particle = [&](const Position& position) {
+        FloatParticle p;
+        get<property::position>(p) = position;
+        get<property::species_id>(p) = static_cast<int>(input.size());
+        get<property::random_seed>(p) = static_cast<uint32_t>(input.size() + 1);
+        input.push_back(p);
+    };
+    for (int cell = 0; cell < cell_count; ++cell) {
+        Position position;
+        for (int d = 0; d < Dim; ++d) {
+            position[d] = (cell & (1 << (Dim - 1 - d))) ? 0.75f : 0.25f;
+        }
+        for (int i = 0; i < 2 * (cell + 1); ++i) {
+            add_particle(position);
+        }
+    }
+    const auto inside_count = input.size();
+    for (int axis = 0; axis < Dim; ++axis) {
+        Position position;
+        for (int d = 0; d < Dim; ++d) {
+            position[d] = d == axis ? 1.0f : 0.25f;
+        }
+        add_particle(position);
+    }
+    group.template insert<false>(input);
+    FloatSolver solver(q, grid, {{group, Role::ion, proton_mass, elementary_charge, temperature}}, 7);
+    psum::field::device_array<int> counts(q, cell_count), writes(q, input.size());
+    counts.fill(-1);
+    writes.fill(0);
+    solver.solve(1e-10,
+        [observed = counts.data()](size_t cell, size_t n) {
+            observed[cell] = static_cast<int>(n);
+            return n * 1e18;
+        },
+        [](const FloatParticle& p) -> Eigen::Vector3d {
+            return {1e3 * get<property::species_id>(p), 0., 0.};
+        },
+        [observed = writes.data()](FloatParticle& p, const Eigen::Vector3d&) {
+            ++observed[get<property::species_id>(p)];
+        });
+    const auto actual = counts.to_host();
+    for (int cell = 0; cell < cell_count; ++cell) {
+        assert(actual[cell] == 2 * (cell + 1));
+    }
+    const auto paired = writes.to_host();
+    for (size_t i = 0; i < input.size(); ++i) {
+        assert(paired[i] == (i < inside_count ? 1 : 0));
+    }
+}
+
 int main() {
+    sycl::queue q;
+    test_float_position_binning<1, Eigen::Vector<float, 1>>(q);
+    test_float_position_binning<2, Eigen::Vector2f>(q);
+    test_float_position_binning<3, Eigen::Vector3f>(q);
+    test_float_position_binning<3, Eigen::RowVector3f>(q);
+    std::cout << "PASS float32 Coulomb positions: 1D, 2D and 3D binning and bounds\n";
     test_pair_relaxation();
     test_cross_section_limit();
     test_outside_grid();
