@@ -1,5 +1,9 @@
 /nozzle
+/nozzle-gpu
 /__pycache__/
 /profiles.png
 /lzma_vendor.o
 /mas_file_py*.so
+
+# Run-output case directories (same convention as collision-less-flow)
+case*/

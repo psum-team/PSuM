@@ -1,5 +1,8 @@
 // One-dimensional guiding-centre PIC. All dimensional quantities are SI except eV.
 #include <psum/psum.hpp>
+#include <array>
+#include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -30,6 +33,11 @@ constexpr double n0 = 5e15;
 
 constexpr int production_steps = 3000000, output_interval = 200000;
 constexpr double capacitance = 5e-8;
+// Stride (in doubles) of the padded atomic reduction arrays. One 8-byte entry
+// per 128-byte cache line: concurrent atomic adds from different threads then
+// hit different lines instead of false-sharing one line, which is the dominant
+// deposit/moments cost once the particle count is large.
+constexpr int ATOM_PAD = 16;
 
 double magnetic_field(double x, double xr, bool reference) {
     double shape = reference ? (x < 0 ? 49 : 99) : 199;
@@ -53,6 +61,25 @@ template <class T> struct SharedBuffer {
     }
 
     ~SharedBuffer() {
+        sycl::free(v, q);
+    }
+};
+
+// Plain device allocation for arrays that device kernels write with atomics
+// and the host only reads through an explicit copy. USM shared pages make
+// device atomics orders of magnitude slower on some backends (WDDM-managed
+// memory in particular), so keep hot reduction targets in device memory.
+template <class T> struct DeviceBuffer {
+    T* v;
+    sycl::queue& q;
+
+    DeviceBuffer(int n, sycl::queue& q) : v(sycl::malloc_device<T>(n, q)), q(q) {
+        if (!v) {
+            throw std::bad_alloc();
+        }
+    }
+
+    ~DeviceBuffer() {
         sycl::free(v, q);
     }
 };
@@ -124,8 +151,8 @@ void deposit_charge(ParticleGroup& electrons_group, ParticleGroup& ions_group, d
                 double z = (get<property::position>(p).x() - xl) / dx;
                 int j = sycl::min(n - 1, int(z));
                 double f = z - j;
-                atomic_value(node_charge[j]).fetch_add(charge * weight * (1 - f));
-                atomic_value(node_charge[j + 1]).fetch_add(charge * weight * f);
+                atomic_value(node_charge[j * ATOM_PAD]).fetch_add(charge * weight * (1 - f));
+                atomic_value(node_charge[(j + 1) * ATOM_PAD]).fetch_add(charge * weight * f);
             };
         });
     }
@@ -185,7 +212,7 @@ void accumulate_moments(ParticleGroup& electrons_group, ParticleGroup& ions_grou
                 auto v = get<property::velocity>(p);
                 double u = v.x(), w = v.y(), h[] = {1, u, u * u, w, u * u * u, u * w};
                 for (int k = 0; k < 6; ++k) {
-                    atomic_value(moment_sums[(s * 6 + k) * n + j]).fetch_add(h[k]);
+                    atomic_value(moment_sums[(s * 6 + k) * n * ATOM_PAD + j * ATOM_PAD]).fetch_add(h[k]);
                 }
             };
         });
@@ -294,12 +321,21 @@ int run(int argc, char** argv) {
         q, grid,
         {{electrons_group, Role::electron, me, -e, te}, {ions_group, Role::ion, mi, e, ti}});
     SharedBuffer<double> magnetic_storage(n + 1, q), area_storage(n + 1, q),
-        potential_storage(n + 1, q), charge_storage(n + 1, q), moment_storage(12 * n, q);
+        potential_storage(n + 1, q);
+    // Hot reduction targets live in device memory; the host sees them only
+    // through explicit copies (see deposit_charge / write_profiles callers).
+    // The cache-line padding (ATOM_PAD) keeps atomic contention off shared
+    // lines at large particle counts.
+    DeviceBuffer<double> charge_dev((n + 1) * ATOM_PAD, q), moment_dev(12 * n * ATOM_PAD, q);
+    std::vector<double> node_charge_padded((n + 1) * ATOM_PAD), node_charge(n + 1),
+        moment_padded(12 * n * ATOM_PAD), moment_compact(12 * n);
+    // Persistent staging for the per-step births: reuse instead of allocating
+    // a fresh device_vector on every step.
+    device_vector<Particle> electron_stage(q, 8192), ion_stage(q, 8192);
     SharedBuffer<int> counters(2, q);
     auto counters_ptr = counters.v;
     counters_ptr[0] = int((reference ? -1300. : -130.) * capacitance / (e * weight));
-    auto b = magnetic_storage.v, a = area_storage.v, phi_nodes = potential_storage.v,
-         node_charge = charge_storage.v, moment_sums = moment_storage.v;
+    auto b = magnetic_storage.v, a = area_storage.v, phi_nodes = potential_storage.v;
     for (int j = 0; j <= n; ++j) {
         b[j] = magnetic_field(xl + j * dx, xr, reference);
         a[j] = magnetic_field(xl, xr, reference) / b[j];
@@ -315,6 +351,10 @@ int run(int argc, char** argv) {
     std::vector<Eigen::Matrix<double, probe_count, 1>> probes;
     probes.reserve(probe_steps);
     int samples = 0;
+    const bool profile = std::getenv("PSUM_NOZZLE_PROFILE") != nullptr;
+    std::array<double, 7> phase_times{};
+    int profiled_steps = 0;
+    using clk = std::chrono::steady_clock;
     std::mt19937 seeds(934857);
     psum::random::rander rng(329143);
     std::normal_distribution<double> normal;
@@ -331,18 +371,26 @@ int run(int argc, char** argv) {
         return p;
     };
     for (int step = 1; step <= steps; ++step) {
-        std::fill_n(node_charge, n + 1, 0.);
+        clk::time_point t0, t1, t2, t3, t4, t5, t6, t7;
+        if (profile) t0 = clk::now();
+        q.memset(charge_dev.v, 0, (n + 1) * ATOM_PAD * sizeof(double)).wait();
         counters_ptr[1] = 0;
-
-        deposit_charge(electrons_group, ions_group, node_charge, n, xl, dx, weight);
+        deposit_charge(electrons_group, ions_group, charge_dev.v, n, xl, dx, weight);
+        q.memcpy(node_charge_padded.data(), charge_dev.v,
+                 (n + 1) * ATOM_PAD * sizeof(double)).wait();
+        // Unpack the padded layout for the host Poisson solve.
+        for (int j = 0; j <= n; ++j) node_charge[j] = node_charge_padded[j * ATOM_PAD];
+        if (profile) t1 = clk::now();
 
         const double infinity = counters_ptr[0] * e * weight / capacitance;
         // Preserve the archived code's Robin length (outlet minus inlet).
         // The paper writes x_R instead. See README before comparing steady runs.
-        field.solve(node_charge, infinity, phi_nodes);
+        field.solve(node_charge.data(), infinity, phi_nodes);
+        if (profile) t2 = clk::now();
 
         push_particles(electrons_group, ions_group, b, phi_nodes, counters_ptr, n, xl, xr, dx, dt,
                        infinity);
+        if (profile) t3 = clk::now();
 
         if (collision_density_factor && step % 100 == 0) {
             solver.solve(
@@ -364,14 +412,16 @@ int run(int argc, char** argv) {
                     get<property::velocity>(p) << v.x(), v.y() * v.y() + v.z() * v.z();
                 });
         }
+        if (profile) t4 = clk::now();
 
         if (step % 10 == 0) {
             ++samples;
             for (int j = 0; j < n; ++j) {
                 phi_sum[j] += .5 * (phi_nodes[j] + phi_nodes[j + 1]);
             }
-            accumulate_moments(electrons_group, ions_group, moment_sums, n, xl, dx);
+            accumulate_moments(electrons_group, ions_group, moment_dev.v, n, xl, dx);
         }
+        if (profile) t5 = clk::now();
 
         std::vector<Particle> electrons, ions;
         const int ni =
@@ -392,8 +442,11 @@ int run(int argc, char** argv) {
                 electrons.push_back(birth(x, true, true));
             }
         }
-        electrons_group.insert<false>(electrons);
-        ions_group.insert<false>(ions);
+        electron_stage.copy(electrons);
+        ion_stage.copy(ions);
+        electrons_group.insert<false>(electron_stage);
+        ions_group.insert<false>(ion_stage);
+        if (profile) t6 = clk::now();
 
         if (step % 100 == 0 || step == steps) {
             hist << step << ',' << electrons_group.size() << ',' << ions_group.size() << ','
@@ -412,11 +465,40 @@ int run(int argc, char** argv) {
                           mas_file::replaceMode);
             save(file, "step", step);
             save(file, "samples", samples);
-            write_profiles(file, grid, b, a, phi_sum, moment_sums, samples, weight, te, ti, q);
-            std::fill_n(moment_sums, n * 12, 0.);
+            q.memcpy(moment_padded.data(), moment_dev.v,
+                     12 * n * ATOM_PAD * sizeof(double)).wait();
+            for (int sp = 0; sp < 2; ++sp)
+                for (int k = 0; k < 6; ++k)
+                    for (int j = 0; j < n; ++j)
+                        moment_compact[(sp * 6 + k) * n + j] =
+                            moment_padded[(sp * 6 + k) * n * ATOM_PAD + j * ATOM_PAD];
+            write_profiles(file, grid, b, a, phi_sum, moment_compact.data(), samples, weight, te,
+                           ti, q);
+            q.memset(moment_dev.v, 0, 12 * n * ATOM_PAD * sizeof(double)).wait();
             std::fill(phi_sum.begin(), phi_sum.end(), 0.);
             samples = 0;
         }
+        if (profile) {
+            t7 = clk::now();
+            const double d[7] = {
+                std::chrono::duration<double, std::milli>(t1 - t0).count(),
+                std::chrono::duration<double, std::milli>(t2 - t1).count(),
+                std::chrono::duration<double, std::milli>(t3 - t2).count(),
+                std::chrono::duration<double, std::milli>(t4 - t3).count(),
+                std::chrono::duration<double, std::milli>(t5 - t4).count(),
+                std::chrono::duration<double, std::milli>(t6 - t5).count(),
+                std::chrono::duration<double, std::milli>(t7 - t6).count(),
+            };
+            for (int k = 0; k < 7; ++k) phase_times[k] += d[k];
+            ++profiled_steps;
+        }
+    }
+    if (profile) {
+        const char* names[7] = {"deposit", "poisson", "push", "collide", "moments", "birth", "io"};
+        std::cerr << "profile ms/step (steps=" << profiled_steps << "):";
+        for (int k = 0; k < 7; ++k)
+            std::cerr << ' ' << names[k] << '=' << phase_times[k] / profiled_steps;
+        std::cerr << '\n';
     }
     mas_file probe_file((out / "phi_probes.mas").string(), mas_file::replaceMode);
     save(probe_file, "first_step", steps - probe_steps + 1);

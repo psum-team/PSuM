@@ -28,8 +28,24 @@ make
 ACPP_VISIBILITY_MASK=omp OMP_NUM_THREADS=1 ./nozzle collision 100 smoke 200
 ```
 
-`make` builds the executable without starting a simulation. The 200-step run
-is a smoke test, not a steady-state test.
+`make` builds the CPU-only executable without starting a simulation. To build
+the GPU-capable binary instead (AdaptiveCpp single-pass generic target; the
+same binary runs on any visible backend, selected at runtime by
+`ACPP_VISIBILITY_MASK`):
+
+```bash
+make nozzle-gpu    # or: make gpu
+ACPP_VISIBILITY_MASK=cuda ./nozzle-gpu collision 100 smoke_gpu 200
+```
+
+To compile device code for one CUDA architecture directly, override
+`ACPP_GPU_FLAGS` (see the Makefile), e.g.
+`make nozzle-gpu ACPP_GPU_FLAGS=--acpp-targets=cuda:sm_89`.
+
+Run with `PSUM_NOZZLE_PROFILE=1` to print per-phase timing
+(deposit/poisson/push/collide/moments/birth/io) in ms/step at the end.
+
+The 200-step run is a smoke test, not a steady-state test.
 
 To run a production case, choose a mode and scan value from the table and give
 a new output directory. Omit the optional step count to use 3,000,000 steps;
