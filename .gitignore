@@ -27,3 +27,5 @@ env_load.sh
 pypsum.egg-info/
 heatmap.png
 heatmap.html
+*.tmp*
+*.qtmp*
