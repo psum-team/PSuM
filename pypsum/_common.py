@@ -67,11 +67,6 @@ def _batch(a, n):
     return np.ascontiguousarray(a)
 
 
-def _body(body):
-    """A body for a Poisson setup: its STL file, or (file, scale, translate) as the runtime takes it."""
-    return (body, 1.0, None) if isinstance(body, str) else tuple(body)
-
-
 def _fits(value, named, name):
     """An integer as the kind's C type can hold it; one that does not fit is refused here."""
     low, high = _RANGES[named]

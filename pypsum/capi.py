@@ -57,6 +57,10 @@ PSUM_GEOMETRY_CARTESIAN, PSUM_GEOMETRY_AXISYMMETRIC = 0, 1
 PSUM_BOUNDARY_FULL_VOLUME, PSUM_BOUNDARY_HALF_VOLUME = 0, 1   # a node on a side of the grid: a whole cell's measure, or the half there
 PSUM_REDUCE_SUM, PSUM_REDUCE_MAX, PSUM_REDUCE_MIN = range(3)   # what field_reduce reduces
 PSUM_BODY_SLICE, PSUM_BODY_PROJECT = 0, 1
+PSUM_MATERIAL_CONDUCTOR, PSUM_MATERIAL_DIELECTRIC, PSUM_MATERIAL_DOWNSTREAM = 0, 1, 2   # what a material does to what meets it
+PSUM_MATERIAL_COUNT, PSUM_MATERIAL_TRANSPARENT_COUNT, PSUM_N_MATERIAL = 3, 4, 5
+PSUM_POPULATION_ELECTRON, PSUM_POPULATION_ION, PSUM_POPULATION_ATOM, PSUM_N_POPULATION = range(4)   # what a species is for the material set
+PSUM_DIFFUSE_KEEP_SPEED, PSUM_DIFFUSE_WALL_TEMPERATURE = 0, 1   # how an atom leaves a wall
 # the universe of a build, as the header defaults it; the build's own values are psum_engine_universe_info's
 PSUM_E_ORDER, PSUM_B_ORDER, PSUM_DIM_MASK, PSUM_AUTO_WRAP = 1, 1, 8, 0
 PSUM_ENABLE_FLOAT_FIELDS, PSUM_BIND_MASS, PSUM_BIND_CHARGE = 0, 0, 0
@@ -190,10 +194,15 @@ class psum_particles_export(c.Structure):   # read-back arrays; NULL: the shape 
                 ("random_seed", P(c.c_uint32))]   # count values, or NULL
 
 
-class psum_opt_poisson_body_desc(c.Structure):
+class psum_opt_stl_geometry(c.Structure):     # an STL geometry
     _fields_ = [("file", c.c_char_p),       # STL file, ascii or binary
                 ("scale", c.c_double),      # vertex multiplier, 0 or 1 = as is
                 ("translate", P(c.c_double))]  # 3 doubles, or NULL
+
+
+class psum_opt_stl_geometries(c.Structure):     # stl geometries as a list, referred to by index: by a poisson body, by a material
+    _fields_ = [("items", P(psum_opt_stl_geometry)),  # count entries, or NULL
+                ("count", c.c_int)]
 
 
 class psum_opt_poisson_conductor_body_desc(c.Structure):
@@ -215,14 +224,37 @@ class psum_opt_poisson_desc(c.Structure):   # a poisson slot setup
                 ("backend", c.c_char_p),    # NULL/"" = native
                 ("options", c.c_char_p),    # NULL/"" = defaults
                 ("epsilon", c.c_double),    # permittivity outside the dielectric bodies
-                ("bodies", P(psum_opt_poisson_body_desc)),  # body_count entries, or NULL
-                ("body_count", c.c_int),
+                ("bodies", psum_opt_stl_geometries),  # the geometries; conductor and dielectric bodies refer to them by index
                 ("conductor_bodies", P(psum_opt_poisson_conductor_body_desc)),  # conductor_body_count entries, or NULL
                 ("conductor_body_count", c.c_int),
                 ("dielectric_bodies", P(psum_opt_poisson_dielectric_body_desc)),  # dielectric_body_count entries, or NULL
                 ("dielectric_body_count", c.c_int),
                 ("body_mapping", c.c_int),  # PSUM_BODY_*
                 ("body_slice_z", c.c_double)]
+
+
+class psum_opt_material_desc(c.Structure):     # one material: a kind with its parameters, on one stl file (its index into the set's stls)
+    _fields_ = [("kind", c.c_int),          # PSUM_MATERIAL_*
+                ("diffuse_policy", c.c_int),  # PSUM_DIFFUSE_*: how an atom leaves it
+                ("wall_temperature_name", c.c_char_p),
+                ("wall_temperature", c.c_double),
+                ("voltage_threshold_name", c.c_char_p),
+                ("voltage_threshold", c.c_double),
+                ("stl", c.c_int)]            # index into psum_opt_material_set_desc.stls: the file that is this material
+
+
+class psum_opt_material_set_desc(c.Structure):  # the engine's one material set: the stl files and the materials on them.
+    _fields_ = [("stls", psum_opt_stl_geometries),  # the surfaces: a file each; the materials refer to them by index
+                ("materials", P(psum_opt_material_desc)),  # material_count entries, each on one of the files
+                ("material_count", c.c_int)]
+
+
+class psum_material_collected(c.Structure):   # what one (material, population) has collected
+    _fields_ = [("count", c.c_double),      # particles
+                ("charge", c.c_double),     # sum of weight x charge
+                ("mass", c.c_double),       # sum of weight x mass
+                ("momentum", c.c_double * 3),  # sum of weight x mass x velocity
+                ("energy", c.c_double)]     # sum of weight x 1/2 m v^2
 
 
 class psum_field_shape(c.Structure):        # shape of one field, filled by the runtime
@@ -235,9 +267,10 @@ class psum_field_shape(c.Structure):        # shape of one field, filled by the 
 STRUCTURES = (psum_obj_scalar_desc, psum_scalar_value, psum_obj_grid_desc, psum_obj_field_desc, psum_obj_species_desc,
               psum_obj_particle_vector_desc, psum_error, psum_failure, psum_universe_info, psum_queue_info,
               psum_opt_leapfrog_desc, psum_opt_boris_desc,
-              psum_opt_drift_desc, psum_opt_deposit_desc, psum_particles_export, psum_opt_poisson_body_desc,
-              psum_opt_poisson_conductor_body_desc, psum_opt_poisson_dielectric_body_desc, psum_opt_poisson_desc,
-              psum_field_shape)
+              psum_opt_drift_desc, psum_opt_deposit_desc, psum_particles_export, psum_opt_stl_geometry,
+              psum_opt_stl_geometries, psum_opt_poisson_conductor_body_desc, psum_opt_poisson_dielectric_body_desc,
+              psum_opt_poisson_desc, psum_field_shape, psum_opt_material_desc, psum_opt_material_set_desc,
+              psum_material_collected)
 
 CONSTANTS = (              "PSUM_OK", "PSUM_ERR_ARG", "PSUM_ERR_NOT_FOUND", "PSUM_ERR_EXISTS", "PSUM_ERR_UNSUPPORTED",
               "PSUM_ERR_BACKEND", "PSUM_ERR_OVERFLOW", "PSUM_ERR_IO", "PSUM_ERR_CONFLICT_TYPE",
@@ -251,7 +284,10 @@ CONSTANTS = (              "PSUM_OK", "PSUM_ERR_ARG", "PSUM_ERR_NOT_FOUND", "PSU
               "PSUM_GEOMETRY_AXISYMMETRIC", "PSUM_BOUNDARY_FULL_VOLUME", "PSUM_BOUNDARY_HALF_VOLUME", "PSUM_BODY_SLICE",
               "PSUM_REDUCE_SUM", "PSUM_REDUCE_MAX", "PSUM_REDUCE_MIN", "PSUM_BODY_PROJECT", "PSUM_STRATEGY_AXISYMMETRIC",
               "PSUM_STRATEGY_DIRECT", "PSUM_E_ORDER", "PSUM_B_ORDER", "PSUM_DIM_MASK", "PSUM_AUTO_WRAP",
-              "PSUM_ENABLE_FLOAT_FIELDS", "PSUM_BIND_MASS", "PSUM_BIND_CHARGE", "PSUM_BIND_WEIGHT", "PSUM_BIND_SEED")
+              "PSUM_ENABLE_FLOAT_FIELDS", "PSUM_BIND_MASS", "PSUM_BIND_CHARGE", "PSUM_BIND_WEIGHT", "PSUM_BIND_SEED",
+              "PSUM_MATERIAL_CONDUCTOR", "PSUM_MATERIAL_DIELECTRIC", "PSUM_MATERIAL_DOWNSTREAM", "PSUM_MATERIAL_COUNT",
+              "PSUM_MATERIAL_TRANSPARENT_COUNT", "PSUM_N_MATERIAL", "PSUM_POPULATION_ELECTRON", "PSUM_POPULATION_ION",
+              "PSUM_POPULATION_ATOM", "PSUM_N_POPULATION", "PSUM_DIFFUSE_KEEP_SPEED", "PSUM_DIFFUSE_WALL_TEMPERATURE")
 
 # ---- the ports: name -> (what it returns, what it takes) -----------------------------
 _E, _i, _d, _n, _s = psum_engine_t, c.c_int, c.c_double, c.c_size_t, text
@@ -307,6 +343,12 @@ SIGNATURES = {
     "psum_engine_leave_buffer_get": (_i, (_E, _S, P(psum_particles_export))),
     "psum_engine_species_save_mas": (_i, (_E, _S, _s)),
     "psum_engine_species_load_mas": (_i, (_E, _S, _s)),
+
+    # ---- the material set: the surfaces a push deals every particle that meets one as the material on it has it
+    "psum_engine_particle_boundary_init": (_i, (_E, P(psum_opt_material_set_desc))),   # builds the set: one per engine
+    "psum_engine_population_register": (_i, (_E, _S, P(c.c_int), _i)),  # species, count entries; their populations, as many
+    "psum_engine_material_collected_get": (_i, (_E, _i, _i, P(psum_material_collected))),   # material, population (-1: every one)
+    "psum_engine_material_collected_reset": (_i, (_E, _i, _i)),
 
     # ---- scalars
     "psum_engine_scalar_create": (_i, (_E, _C)),

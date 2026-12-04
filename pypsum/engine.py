@@ -1,4 +1,5 @@
 """Engine: the runtime through objects. The layer it makes with the other classes is described in pypsum/__init__.py."""
+import ctypes
 import os
 import tempfile
 import threading
@@ -7,7 +8,10 @@ import numpy as np
 
 from . import capi as C
 from ._common import _b, _byref, _ref, _text
-from .enums import EDGES, Mapping
+from .conductor import Conductor
+from .dielectric import Dielectric
+from .material import Material
+from .enums import EDGES, Mapping, Population
 from .errors import PsumError
 from .grid import Grid
 from .field import Field
@@ -164,15 +168,57 @@ class Engine:
         status = self._create(C.psum_engine_particle_vector_create, d)
         return self._vector(d, status)
 
-    def poisson(self, kind, grid, *, edges, backend=None, options=None, epsilon=8.854e-12, bodies=(), conductors=(),
+    def particle_boundary(self, materials):
+        """The engine's one material set: the surfaces, each a Material with what it does to what meets it. A push
+        deals every registered species' particle that meets one as the material has it; population_register says which
+        species, as what. Nothing of the set changes afterwards. The materials are the engine's from here: their
+        collected and reset ask them."""
+        materials = list(materials)
+        for material in materials:
+            if not isinstance(material, Material):
+                raise TypeError(f"a material is a Material -- pypsum.Material(kind, file); {material!r} given")
+        d = C.psum_opt_material_set_desc()
+        stls = (C.psum_opt_stl_geometry * len(materials))()
+        for slot, material in zip(stls, materials):
+            slot.file, slot.scale = _b(material.body.file), material.body.scale
+            if material.body.translate is not None:
+                slot.translate = (ctypes.c_double * len(material.body.translate))(*material.body.translate)
+        d.stls = C.psum_opt_stl_geometries(stls, len(materials))
+        array = (C.psum_opt_material_desc * len(materials))()
+        for i, (slot, material) in enumerate(zip(array, materials)):
+            slot.kind, slot.diffuse_policy = material.kind.value, material.diffuse.value
+            slot.wall_temperature_name, slot.wall_temperature = material.wall_temperature
+            slot.voltage_threshold_name, slot.voltage_threshold = material.voltage_threshold
+            slot.stl = i
+        d.materials, d.material_count = array, len(materials)
+        self.call(C.psum_engine_particle_boundary_init, _byref(d))     # all the descriptor points to lives until here
+        for i, material in enumerate(materials):
+            material.sim, material.index = self, i
+        return materials
+
+    def population_register(self, populations):
+        """The species a push deals with the material set, each as a population: {species: Population}. The species
+        are the engine's already, species() having made them; the one registered as Population.Atom is where the atoms
+        off a wall go."""
+        items = list(populations.items())
+        for species, population in items:
+            if not isinstance(population, Population):
+                raise TypeError(f"a population is a Population; {population!r} given for {species!r}")
+        taken = (C.psum_obj_species_desc * len(items))(*[species._desc for species, _ in items])
+        kinds = (ctypes.c_int * len(items))(*[population.value for _, population in items])
+        self.call(C.psum_engine_population_register, taken, kinds, len(items))
+        return self
+
+    def poisson(self, kind, grid, *, edges, backend=None, options=None, epsilon=8.854e-12, conductors=(),
                 dielectrics=(), mapping=Mapping.Slice, slice_z=0.0, robin_center=None):
         """A Poisson slot: the kind, the grid, and what each face does -- edges, a dict of the face's
         name to its condition, one entry a face: left and right in one dimension, north, south, east
         and west in two, xpos, xneg, ypos, yneg, zpos and zneg in three; the names set_edge takes.
         A face's entry is its condition, or the condition and the value it is held at, a tuple:
         {"west": BC.Dirichlet, "east": (BC.Dirichlet, 1.0)} -- the value can change after, with
-        set_edge. Then the setup, as Poisson takes it: the backend, the permittivity, the bodies and
-        what each of them is."""
+        set_edge. Then the setup, as Poisson takes it: the backend, the permittivity outside the
+        bodies, the conductors -- Conductor, a body held at a potential -- and the dielectrics,
+        Dielectric, a body of a permittivity; each carries its own body, an STL put in space."""
         if not isinstance(edges, dict):
             raise TypeError("edges is a dict of face name to what the face does, e.g. {'west': BC.Dirichlet, ...}")
         wanted = EDGES[grid.dim]
@@ -192,7 +238,7 @@ class Engine:
             else:
                 conditions[face] = entry
         slot = Poisson(self, kind, grid, [conditions[face] for face in wanted], backend=backend, options=options,
-                       epsilon=epsilon, bodies=bodies, conductors=conductors, dielectrics=dielectrics,
+                       epsilon=epsilon, conductors=conductors, dielectrics=dielectrics,
                        mapping=mapping, slice_z=slice_z, robin_center=robin_center)
         for face, value in values.items():
             slot.set_edge(face, value)

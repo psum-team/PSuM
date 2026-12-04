@@ -16,6 +16,23 @@ def _block(field):
     return flat.reshape(field.shape) if field.quantity_size == 1 else flat.reshape(field.shape + (field.quantity_size,))
 
 
+def _axis(which):
+    """An axis as the picture names it: 0, 1 or 2, or "x", "y" or "z"."""
+    if isinstance(which, str):
+        which = "xyz".index(which)
+    if which not in (0, 1, 2):
+        raise ValueError(f"an axis is 0, 1 or 2 -- x, y or z; {which!r} given")
+    return int(which)
+
+
+class _Fixed:
+    """matplotlib's formatter for a tick: every number is written the same width, a sign, two
+    decimals and an exponent, so that a range of numbers never widens what is written beside an axis."""
+
+    def __call__(self, value, position=None):
+        return "%+.2e" % value
+
+
 class Field(_Object):
     """A field: a scalar one (one number a node) or a vector one. Whether it lives on the device
     or on the host was said when it was made; the methods are the same either way: the
@@ -187,3 +204,108 @@ class Field(_Object):
         """Write the field as a plot file: what the runtime writes for a viewer, the names of the
         variables it holds given to the file, and the time it is said to be of."""
         return self._call(C.psum_engine_field_plot, path, variable_names, time)
+
+    def image(self, path=None, *, component=None, slice=None, average=None, limits=None, size=(640, 480), cmap="viridis",
+              equal=False):
+        """The field as a picture, drawn here and not by the runtime: a line for a field of one dimension, a coloured map for
+        one of two, and for one of three a map of what is looked at -- a slice, a plane through the grid (slice: the axis it
+        lies across, and a place on it; through the middle without one), or the mean along an axis (average: the axis).
+        One of the two, not both; neither is the slice through the middle of the last axis.
+
+        A vector field shows one component of a node (component), or without one the size of the vector there. limits, a
+        pair, fix the colours' low and high -- for pictures of one run to share, the range of the whole run's -- and have
+        to hold the middle half of what is shown, or the call refuses: limits that leave it out make a picture of two
+        colours. Without them the map runs over what is shown. size is the picture's in pixels.
+        equal draws the two axes to scale -- a length of y as long as the same length of x, the map's box taking the
+        shape of the grid's extent; without it the map fills its box, whatever the extent.
+
+        Where anything sits is fixed by the grid and the size alone: the numbers' range changes the colours and what the
+        colour bar says, never where the axes and the bar are, so that the pictures of one grid lie side by side.
+
+        A path: the picture is written there, as a PNG. What comes back either way is the picture's pixels, an array of
+        (height, width, 4), the rows from the top. matplotlib is wanted; nothing is displayed."""
+        try:
+            from matplotlib.backends.backend_agg import FigureCanvasAgg
+            from matplotlib.figure import Figure
+        except ImportError as why:
+            raise ImportError("Field.image draws with matplotlib, which is not installed here: pip install matplotlib") from why
+        values = self.array()
+        shown_as = self.name
+        if self.quantity_size != 1:
+            if component is None:
+                values, shown_as = np.sqrt((values ** 2).sum(axis=-1)), f"|{self.name}|"
+            else:
+                if not 0 <= component < self.quantity_size:
+                    raise ValueError(f"component: one of 0..{self.quantity_size - 1} for this field, or None for the vector's size; {component!r} given")
+                values, shown_as = values[..., component], f"{self.name}[{component}]"
+        if self.dim < 3 and (slice is not None or average is not None):
+            raise TypeError(f"slice and average say what of a field of three dimensions is shown; this field has {self.dim}")
+        if self.dim == 3:
+            if slice is not None and average is not None:
+                raise TypeError("a field of three dimensions is shown as a slice or as the mean along an axis: slice or average, not both")
+            if average is not None:
+                axis, what = _axis(average), "mean along"
+            else:
+                given = tuple(slice) if isinstance(slice, (tuple, list)) else (slice,)
+                across, place = (given + (None, None))[:2]      # the axis it lies across, and a place on it; the middle without one
+                axis = _axis(2 if across is None else across)
+                what = "slice at"
+            if axis >= self.dim:
+                raise ValueError(f"this field has no axis {'xyz'[axis]}: it has {self.dim}")
+            if average is None:
+                where = self.axis_values(axis)
+                place = len(where) // 2 if place is None else int(np.argmin(np.abs(where - place)))
+                values = np.take(values, place, axis=axis)
+            if average is not None:
+                values = values.mean(axis=axis)
+            kept = [a for a in range(3) if a != axis]
+            what = f"{what} {'xyz'[axis]}" + ("" if average is not None else f" = {self.axis_values(axis)[place]:+.3e}")
+        else:
+            kept, what = list(range(self.dim)), ""
+        low, high = (float(values.min()), float(values.max())) if limits is None else (float(limits[0]), float(limits[1]))
+        if limits is not None:
+            quarter, three_quarters = (float(v) for v in np.percentile(values, [25, 75]))
+            if not (low <= quarter and three_quarters <= high):
+                raise ValueError(f"the limits {limits} leave the middle half of what is shown out: it runs over {values.min():+.3g} .. "
+                                 f"{values.max():+.3g}, its middle half over {quarter:+.3g} .. {three_quarters:+.3g}; give limits that hold it, or none")
+        if low == high:
+            low, high = low - 1.0, high + 1.0
+        figure = Figure(figsize=(size[0] / 100.0, size[1] / 100.0), dpi=100)
+        FigureCanvasAgg(figure)
+        figure.text(0.5, 0.955, "  ".join(t for t in (shown_as, what) if t), ha="center", va="center", fontsize=10)
+        names = "xyz"
+        axes = figure.add_axes([0.135, 0.14, 0.585, 0.72])     # where it sits: fixed, whatever the numbers are
+        if len(kept) == 1:
+            x = self.axis_values(kept[0])
+            axes.plot(x, values, color="C0", linewidth=1.2)
+            axes.set_xlim(x[0], x[-1])
+            pad = 0.05 * (high - low)
+            axes.set_ylim(low - pad, high + pad)
+            axes.yaxis.set_major_formatter(_Fixed())
+            axes.tick_params(axis="y", labelsize=8)
+            axes.set_xlabel(names[kept[0]])
+            axes.grid(True, color="0.88", linewidth=0.6)
+        else:
+            extent = (self.grid.lower[kept[0]], self.grid.upper[kept[0]], self.grid.lower[kept[1]], self.grid.upper[kept[1]])
+            picture = axes.imshow(values.T, origin="lower", extent=extent, aspect="auto", cmap=cmap, vmin=low, vmax=high, interpolation="nearest")
+            axes.set_xlabel(names[kept[0]])
+            axes.set_ylabel(names[kept[1]])
+            bar_axes = figure.add_axes([0.77, 0.14, 0.03, 0.72])   # beside the map; its labels end before the edge
+            if equal:                                        # the map's box takes the extent's shape, about its middle, and
+                axes.set_aspect("equal", adjustable="box")  # the colour bar is cut to the box's height
+                axes.apply_aspect()
+                box = axes.get_position()
+                bar_axes.set_position([0.77, box.y0, 0.03, box.height])
+            bar = figure.colorbar(picture, cax=bar_axes)
+            bar.set_ticks([low + (high - low) * i / 4 for i in range(5)])
+            bar.ax.yaxis.set_major_formatter(_Fixed())
+            bar.ax.tick_params(labelsize=8)
+        if path:
+            figure.savefig(path, format="png", dpi=100)
+        figure.canvas.draw()
+        return np.asarray(figure.canvas.buffer_rgba()).copy()
+
+    def axis_values(self, axis):
+        """The coordinates of the nodes on one axis of the field's grid."""
+        lower, upper, count = self.grid.lower[axis], self.grid.upper[axis], self.shape[axis]
+        return lower + (upper - lower) * np.arange(count) / (count - 1) if count > 1 else np.array([lower])

@@ -54,6 +54,28 @@ class Mapping(_Enum):
     Project = C.PSUM_BODY_PROJECT
 
 
+class MaterialKind(_Enum):
+    """What a material does to the particle that meets it."""
+    Conductor = C.PSUM_MATERIAL_CONDUCTOR
+    Dielectric = C.PSUM_MATERIAL_DIELECTRIC
+    Downstream = C.PSUM_MATERIAL_DOWNSTREAM
+    Count = C.PSUM_MATERIAL_COUNT
+    TransparentCount = C.PSUM_MATERIAL_TRANSPARENT_COUNT
+
+
+class Population(_Enum):
+    """What a species is for the material set: the registered species are dealt with as this, in a push."""
+    Electron = C.PSUM_POPULATION_ELECTRON
+    Ion = C.PSUM_POPULATION_ION
+    Atom = C.PSUM_POPULATION_ATOM
+
+
+class Diffuse(_Enum):
+    """How an atom leaves a wall: keeping the speed it came with, or with one drawn from the wall's temperature."""
+    KeepSpeed = C.PSUM_DIFFUSE_KEEP_SPEED
+    WallTemperature = C.PSUM_DIFFUSE_WALL_TEMPERATURE
+
+
 # the faces of a grid, by name, in the order the runtime numbers them
 EDGES = {1: ("left", "right"),
          2: ("north", "south", "east", "west"),

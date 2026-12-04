@@ -26,10 +26,10 @@ _builds = {
     "mas_file_py": "pypsum/build.sh",
 }
 # the names of the layer a user writes against, and the module of pypsum each is in
-_layer = {"Engine": "engine", "Grid": "grid", "Field": "field", "Species": "species", "ParticleVector": "particle_vector",
+_layer = {"Engine": "engine", "Grid": "grid", "Field": "field", "Species": "species", "ParticleVector": "particle_vector", "Conductor": "conductor", "Dielectric": "dielectric", "Material": "material", "MaterialCollected": "material_collected",
           "Scalar": "scalar", "Poisson": "poisson", "PsumError": "errors", "ParticleExport": "particle_export",
           "BC": "enums", "Geometry": "enums", "Boundary": "enums", "Kind": "enums", "BKind": "enums", "Solver": "enums",
-          "Mapping": "enums",
+          "Mapping": "enums", "MaterialKind": "enums", "Population": "enums", "Diffuse": "enums",
           "EDGES": "enums"}       # the faces of a grid by name, what a Poisson's edges are given by
 
 _loaded = {}

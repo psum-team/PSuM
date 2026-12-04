@@ -2,7 +2,9 @@
 import ctypes
 
 from . import capi as C
-from ._common import _b, _body, _byref
+from ._common import _b, _byref
+from .conductor import Conductor
+from .dielectric import Dielectric
 from .enums import EDGES, Mapping
 
 
@@ -13,15 +15,16 @@ class Poisson:
     A face goes by its name -- "west", "north", "xpos" -- as Engine.poisson and set_edge take
     it, or by the number the runtime gives it.
 
-    bodies: STL files of closed bodies, each the file alone or (file, scale, translate).
-    conductors: (which body, name, potential); dielectrics: (which body, permittivity).
+    conductors: the Conductor objects the slot took, kept here; one by its name with conductor().
+    dielectrics: the Dielectric objects the slot took. Each of the two carries its own body, an
+    STL put in space; the bodies the runtime's descriptor wants are made of them, in that order.
     mapping and slice_z: how a body in space is taken on a two-dimensional grid. The 1d slot
     takes no body: a setup with one is refused.
     robin_center: the point a Robin condition on a face is about, dim doubles. A Robin face
     without one: the runtime refuses the setup."""
 
     def __init__(self, sim, kind, grid, edges, *, backend=None, options=None, epsilon=8.854e-12,
-                 bodies=(), conductors=(), dielectrics=(), mapping=Mapping.Slice, slice_z=0.0, robin_center=None):
+                 conductors=(), dielectrics=(), mapping=Mapping.Slice, slice_z=0.0, robin_center=None):
         self.sim, self.kind, self.grid = sim, kind, grid
         self.on_device = "gpu" in (backend or "").lower()   # a solver on the device says so in its backend's name
         faces = EDGES[grid.dim]
@@ -35,25 +38,31 @@ class Poisson:
         d.body_mapping, d.body_slice_z = C.PSUM_BODY_SLICE if mapping is None else mapping.value, slice_z
         if robin_center is not None:
             d.robin_center = (ctypes.c_double * len(robin_center))(*robin_center)
-        bodies = [_body(b) for b in bodies]
+        conductors, dielectrics = list(conductors), list(dielectrics)
+        for conductor in conductors:
+            if not isinstance(conductor, Conductor):
+                raise TypeError(f"a conductor is a Conductor -- pypsum.Conductor(name, file, held_at=...); {conductor!r} given")
+        for dielectric in dielectrics:
+            if not isinstance(dielectric, Dielectric):
+                raise TypeError(f"a dielectric is a Dielectric -- pypsum.Dielectric(name, file, epsilon); {dielectric!r} given")
+        self.conductors, self.dielectrics = conductors, dielectrics
+        bodies = [c.body for c in conductors] + [w.body for w in dielectrics]     # the conductors first, as the runtime numbers them
         if bodies:
-            array = (C.psum_opt_poisson_body_desc * len(bodies))()
-            for slot, (file, scale, translate) in zip(array, bodies):
-                slot.file, slot.scale = _b(file), scale
-                if translate is not None:
-                    slot.translate = (ctypes.c_double * len(translate))(*translate)
-            d.bodies, d.body_count = array, len(bodies)
-        conductors = [tuple(c) for c in conductors]
+            array = (C.psum_opt_stl_geometry * len(bodies))()
+            for slot, body in zip(array, bodies):
+                slot.file, slot.scale = _b(body.file), body.scale
+                if body.translate is not None:
+                    slot.translate = (ctypes.c_double * len(body.translate))(*body.translate)
+            d.bodies = C.psum_opt_stl_geometries(array, len(bodies))
         if conductors:
             array = (C.psum_opt_poisson_conductor_body_desc * len(conductors))()
-            for slot, (body, name, value) in zip(array, conductors):
-                slot.body, slot.name, slot.value = body, _b(name), value
+            for i, (slot, conductor) in enumerate(zip(array, conductors)):
+                slot.body, slot.name, slot.value = i, _b(conductor.name), conductor.held_at
             d.conductor_bodies, d.conductor_body_count = array, len(conductors)
-        dielectrics = [tuple(w) for w in dielectrics]
         if dielectrics:
             array = (C.psum_opt_poisson_dielectric_body_desc * len(dielectrics))()
-            for slot, (body, permittivity) in zip(array, dielectrics):
-                slot.body, slot.epsilon = body, permittivity
+            for i, (slot, dielectric) in enumerate(zip(array, dielectrics)):
+                slot.body, slot.epsilon = len(conductors) + i, dielectric.epsilon
             d.dielectric_bodies, d.dielectric_body_count = array, len(dielectrics)
         sim.call(C.psum_engine_poisson_init, _byref(d))     # all the descriptor points to lives until here
 
