@@ -161,6 +161,11 @@ namespace psum_runtime {
             if (!name || !out) return report(f, PSUM_ERR_ARG, "name or out");
             return dispatch(name, f, [&](auto, auto& v) { *out = v.size(); return PSUM_OK; });
         }
+
+        status clear(failure& f, const char* name) {
+            if (!name) return report(f, PSUM_ERR_ARG, "name");
+            return dispatch(name, f, [&](auto, auto& v) { v.clear(); return PSUM_OK; });
+        }
         // the particles of a container (a std::vector<P> or a device_vector<P>) into `out`, those that `valid`
         // accepts; count and dim always (see psum_particles_export). A device vector that overflowed dropped
         // entries: said, not handed back truncated

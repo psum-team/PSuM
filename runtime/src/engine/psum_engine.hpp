@@ -68,6 +68,8 @@ namespace psum_runtime {
             if (starts_a_call) begin();
             try {
                 return checked(call());
+            } catch (const std::overflow_error& e) {   // a device_vector whose capacity was exceeded
+                return checked(fail_.report(PSUM_ERR_OVERFLOW, e.what()));
             } catch (const std::exception& e) {
                 return checked(fail_.report(PSUM_ERR_BACKEND, e.what()));
             } catch (...) {
@@ -342,6 +344,13 @@ namespace psum_runtime {
             if (!count) return null_argument("count");
             return judged(d, [&] { return particle_vector_manager_.count(fail_, d->name, count); });
         }
+        int particle_vector_clear(const psum_obj_particle_vector_desc* d) {
+            try {
+                return judged(d, [&] { return particle_vector_manager_.clear(fail_, d->name); });
+            } catch (const std::overflow_error&) {   // a device vector that overflowed: the library lets nothing at it any more
+                return fail_.report(PSUM_ERR_OVERFLOW, "the particle vector overflowed: it cannot be emptied");
+            }
+        }
         int particle_vector_get_all(const psum_obj_particle_vector_desc* d, psum_particles_export* out) {
             if (!out) return null_argument("out");
             return judged(d, [&] {
@@ -576,11 +585,11 @@ namespace psum_runtime {
         }
 
         // ---------------- the material set: one per engine ----------------
-        int material_init(const psum_opt_material_set_desc* d) {
+        int material_init(const psum_opt_particle_boundary_set_desc* d) {
             if (!d) return null_argument("set");
             if (materials_.built()) return fail_.report(PSUM_ERR_EXISTS, "the engine has a material set already: one per engine");
             const material::claim_fn claim = [&](failure& f, const std::vector<std::string>& names) { return claim_doubles(names, f); };
-            return materials_.init(fail_, *d, scalar_manager_, q_, claim);
+            return materials_.init(fail_, *d, scalar_manager_, field_manager_, particle_vector_manager_, q_, claim);
         }
         // the species pushed as populations of the material set's boundaries, each with its population
         int population_register(const psum_obj_species_desc* species, const int* populations, int count) {
@@ -601,7 +610,7 @@ namespace psum_runtime {
         int push_of(const char* species, size_t count, failure& f, WithBoundary&& with_boundary, Free&& free) {
             if constexpr (Dim < 2) return free();   // a material set takes 2d and 3d species only
             else {
-                if (!materials_.before_push(species, count, scalar_manager_)) return free();
+                if (!materials_.before_push(species, count, scalar_manager_, field_manager_)) return free();
                 const int done = with_boundary(materials_.template router<Dim>());
                 const int after = material_after_push<Dim>(species, f);
                 return after ? after : done;
@@ -610,14 +619,16 @@ namespace psum_runtime {
         
         template <int Dim>
         int material_after_push(const char* species, failure& f) {
-            const char* const atom = materials_.atom_species(Dim);
-            if (!atom) return PSUM_OK;
-            return species_manager_.dispatch_species(atom, f, [&](auto dc, auto& atoms_group) -> int {
-                // the atom species is of the ions' dimension (so it was registered): the other dimensions are not it
-                if constexpr (decltype(dc)::value == Dim)
-                    materials_.template after_push<Dim>(species, [&](auto& atoms) { atoms_group.template insert<false>(atoms); });
-                return PSUM_OK;
-            });
+            if (const char* const atom = materials_.atom_species(Dim)) {   // none: no atom species takes them
+                const int handed = species_manager_.dispatch_species(atom, f, [&](auto dc, auto& atoms_group) -> int {
+                    // the atom species is of the ions' dimension (so it was registered): the other dimensions are not it
+                    if constexpr (decltype(dc)::value == Dim)
+                        materials_.template after_push<Dim>(species, [&](auto& atoms) { atoms_group.template insert<false>(atoms); });
+                    return PSUM_OK;
+                });
+                if (handed) return handed;
+            }
+            return materials_.records_after_push(f, particle_vector_manager_);
         }
 
         // ---------------- an engine as a file, and back ----------------
@@ -711,7 +722,7 @@ namespace psum_runtime {
         field_operation<Universe> field_operation_;   // numerical work on fields
         particle_vector_manager<Universe> particle_vector_manager_;   // vector<P> and device_vector<P> objects: the form particles are inserted in
         species_manager<Universe> species_manager_;
-        material::material_set<Universe> materials_;   // the particle boundaries, once material_init built them
+        material::material_manager<Universe> materials_;   // the particle boundaries, once material_init built them
         scalar_manager scalar_manager_;           // named int / double values
         poisson::slots poisson_slots_;
 

@@ -23,7 +23,7 @@ namespace psum_runtime {
         };
 
         // makes them; nothing, the failure noted, when the descriptor or a file is wrong
-        inline std::optional<stl_with_id> make_stl_with_id(failure& f, const psum_opt_material_set_desc& d) {
+        inline std::optional<stl_with_id> make_stl_with_id(failure& f, const psum_opt_particle_boundary_set_desc& d) {
             const auto fail = [&](failure::status code, const std::string& what) { f.report(code, what); return std::nullopt; };
             if (!d.stls.items || d.stls.count < 1) return fail(PSUM_ERR_ARG, "stls: at least one file");
             if (!d.materials || d.material_count < 1) return fail(PSUM_ERR_ARG, "materials: at least one");

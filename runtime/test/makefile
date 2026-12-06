@@ -39,9 +39,12 @@ test_errors: test_errors.cpp ../bin/psumrt.so
 test_particle_boundary: test_particle_boundary.cpp ../bin/psumrt.so
 	$(CXX) -o test_particle_boundary test_particle_boundary.cpp ../bin/psumrt.so -Wl,-rpath,$(abspath ../bin) -std=c++20 -O2 $(INCLUDES)
 
+test_boundary_charge: test_boundary_charge.cpp ../bin/psumrt.so
+	$(CXX) -o test_boundary_charge test_boundary_charge.cpp ../bin/psumrt.so -Wl,-rpath,$(abspath ../bin) -std=c++20 -O2 $(INCLUDES)
+
 # ---------- aggregate ----------
 
-check: tsi sheath sphere_rz test_push test_poisson test_body test_errors test_particle_boundary
-	./tsi && ./sheath 2000 && ./sphere_rz && ./test_errors && ./test_particle_boundary
+check: tsi sheath sphere_rz test_push test_poisson test_body test_errors test_particle_boundary test_boundary_charge
+	./tsi && ./sheath 2000 && ./sphere_rz && ./test_errors && ./test_particle_boundary && ./test_boundary_charge
 
 .PHONY: check test_push test_poisson test_body

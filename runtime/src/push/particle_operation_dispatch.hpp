@@ -1,3 +1,4 @@
+#include <stdexcept>
 #ifndef PSUM_RUNTIME_PARTICLE_OPERATION_DISPATCH_HPP
 #define PSUM_RUNTIME_PARTICLE_OPERATION_DISPATCH_HPP
 
@@ -158,8 +159,13 @@ namespace particle_operation_dispatch {
         using part_t = typename Group::value_type;
         using vec_t = psum::particle_container::device_vector<typename Group::value_type>;
         auto& lv = mng.template obj<vec_t>(std::string(species_name) + "_leave_buffer");
-        lv.reserve(std::max(grp.size() / 5, (size_t)1024));
-        lv.clear();   // the previous launch's content is discarded
+        try {
+            lv.reserve(std::max(grp.size() / 5, (size_t)1024));
+            lv.clear();   // the previous launch's content is discarded
+        } catch (const std::overflow_error&) {   // the launch before: more left than there was room for
+            throw std::overflow_error(std::string("the leave buffer of '") + species_name
+                                      + "' overflowed: more particles left than it had room for (a fifth of the species, 1024 at the least)");
+        }
         return lv;
     }
 
@@ -176,7 +182,7 @@ namespace particle_operation_dispatch {
     }
 
     // true = may deposit; false = was invalidated (and must be skipped).
-    template <typename Validator, int Id, typename Universe, int Dim, int GDim>
+    template <typename Validator, int Id, typename Universe, int Dim, int GDim, bool Quiet = false>
     bool deposit_allowed(typename Universe::template particle<Dim>& p,
                             const ingrid_bounds<GDim>& b,
                             const leave_acc_t<Universe, Dim>* leave) {
@@ -187,21 +193,27 @@ namespace particle_operation_dispatch {
             if constexpr (axi) return particle_operation_detail::axisym_coords(x);
             else return particle_operation_detail::prefix_coords<GDim>(x);
         }();
-        bool inside = true;
-        for (int i = 0; i < GDim; i++) {
-            if constexpr (Universe::auto_wrap && !axi) {
-                while (xc[i] < b.a[i]) xc[i] += b.period[i];
-                while (xc[i] >= b.end[i]) xc[i] -= b.period[i];
-                x[i] = xc[i];
-            } else {
-                inside = inside && xc[i] >= b.lo[i] && xc[i] <= b.hi[i];
+        if constexpr (Quiet) {
+            for (int i = 0; i < GDim; i++)
+                if (!(xc[i] >= b.lo[i] && xc[i] <= b.hi[i])) return false;
+            return true;
+        } else {
+            bool inside = true;
+            for (int i = 0; i < GDim; i++) {
+                if constexpr (Universe::auto_wrap && !axi) {
+                    while (xc[i] < b.a[i]) xc[i] += b.period[i];
+                    while (xc[i] >= b.end[i]) xc[i] -= b.period[i];
+                    x[i] = xc[i];
+                } else {
+                    inside = inside && xc[i] >= b.lo[i] && xc[i] <= b.hi[i];
+                }
             }
+            if (!inside) {
+                if (leave) leave->push_back(p);   // record, then invalidate
+                Validator::make_invalid(p);
+            }
+            return inside;
         }
-        if (!inside) {
-            if (leave) leave->push_back(p);   // record, then invalidate
-            Validator::make_invalid(p);
-        }
-        return inside;
     }
 
     // a dummy deposit field for the drift kernel when no deposit is requested; no real deposit is done with it!
@@ -237,6 +249,8 @@ namespace particle_operation_dispatch {
 #define PSUM_PD_DRIFT_ARM(i)                                                      \
     case i:                                                                       \
         if constexpr (d_combo_ok<i, Dim, GDim, 1>()) {                            \
+            if constexpr (!std::is_void_v<Router>)                                \
+                router->get_material_set().deposit_axisymmetric(std::is_same_v<e_map_at<i>, axisymmetricMap>); \
             grp.for_each([&](sycl::handler& h) {                                  \
                 auto acc = df.get_access(h);                                      \
                 auto lv_acc = lv.get_access(h);                                   \
@@ -278,7 +292,7 @@ namespace particle_operation_dispatch {
             if (r == not_of_this_dim) return PSUM_ERR_NOT_FOUND;   // no field of the name, in any dimension
             return r;
         }
-        auto& dum = dummy_dep<Dim>(mng, grp.get_content().get_queue());
+        auto& dum = dummy_dep<Dim == 3 ? 2 : Dim>(mng, grp.get_content().get_queue());
         return run(dum, false);
     }
     template <typename Universe, int Dim, typename Group>
@@ -355,6 +369,8 @@ namespace particle_operation_dispatch {
 #define PSUM_PD_E_ARM(i)                                                                    \
     case i:                                                                                 \
         if constexpr (e_combo_ok<i, Dim, EField::Dimension, EField::QuantitySize>()) {      \
+            if constexpr (!std::is_void_v<Router>)                                          \
+                router->get_material_set().deposit_axisymmetric(std::is_same_v<e_map_at<i>, axisymmetricMap>); \
             using dep_field_t = psum::field::device_field<                                  \
                 EField::Dimension, psum::field::var_loc::nodeCentered, double, 1>;          \
             /* runtime fuse: deposit always compiled in; entered only when a                \
@@ -424,17 +440,16 @@ namespace particle_operation_dispatch {
         return leapfrog_one_impl<Universe, Dim, Group, EField, Router>(mng, species_name, grp, f, k, e_id, dt, deposit_name, &router);
     }
 
+    // a plain deposit reads the particles only: one outside the grid is left out, and left as it is
 #define PSUM_PD_D_ARM(i)                                                                    \
     case i:                                                                                 \
         if constexpr (d_combo_ok<i, Dim, DField::Dimension, DField::QuantitySize>()) {      \
             if (!f.has_grid()) return PSUM_ERR_ARG;                                                   \
             const auto bnd = bounds_of(f.getGrid());                                        \
-            auto& lv = leave_buffer_of<Universe, Dim>(mng, grp, species_name);               \
             grp.for_each([&](sycl::handler& h) {                                            \
                 auto acc = f.get_access(h);                                                 \
-                auto lv_acc = lv.get_access(h);                                            \
-                return [=](part_t& p) {                                  \
-                    if (deposit_allowed<typename Group::validator, i, Universe, Dim>(p, bnd, &lv_acc))                      \
+                return [=](part_t& p) {                                                      \
+                    if (deposit_allowed<typename Group::validator, i, Universe, Dim, DField::Dimension, true>(p, bnd, nullptr)) \
                         particle_operation::deposit<e_strategy_at<i, Universe::e_order>>(                 \
                             p, acc, k.weight_charge_of(p));                                         \
                 };                                                                          \
@@ -505,6 +520,8 @@ namespace particle_operation_dispatch {
 #define PSUM_PD_B_ARM(i)                                                                    \
     case i:                                                                                 \
         if constexpr (b_combo_ok<i, Dim, BField::Dimension, BField::QuantitySize>()) {      \
+            if constexpr (!std::is_void_v<Router>)                                          \
+                router->get_material_set().deposit_axisymmetric(std::is_same_v<e_map_at<e_id_constant>, axisymmetricMap>); \
             using dep_field_t = psum::field::device_field<                                  \
                 EField::Dimension, psum::field::var_loc::nodeCentered, double, 1>;          \
             /* runtime fuse: as in the E arm; without a deposit field the                   \

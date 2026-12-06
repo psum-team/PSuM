@@ -24,11 +24,13 @@
 [x] basic poisson solver config
 [x] generic poisson solver config
 [x] limited and practical material-set and generic particle boundary geometry
+[] particle initialize functions
 [] limited and practical MCC module catalogue
 [] limited DSMC module catalogue
 
 - non-functional features
 [x] macros manager
+[] high performance data interaction interface, supporting numpy/cupy
 [] more generic object manager, including other common types
 [] callback function interface
 [] interface expansion convention
