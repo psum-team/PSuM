@@ -195,15 +195,17 @@ typedef struct psum_opt_material_desc {
     double wall_temperature;
     const char* voltage_threshold_name;
     double voltage_threshold;
-    int stl;                     /* index into psum_opt_material_set_desc.stls: the file that is this material */
+    int stl;                     /* index into psum_opt_particle_boundary_set_desc.stls: the file that is this material */
+    const char* record_vector;
+    const char* charge_field;
 } psum_opt_material_desc;
 
-/* the engine's one material set: the stl files and the materials on them. */
-typedef struct psum_opt_material_set_desc {
+/* the engine's one particle boundary: the stl files and the materials on them. */
+typedef struct psum_opt_particle_boundary_set_desc {
     psum_opt_stl_geometries stls;               /* the surfaces: a file each; the materials refer to them by index */
     const psum_opt_material_desc* materials;    /* material_count entries, each on one of the files */
     int material_count;
-} psum_opt_material_set_desc;
+} psum_opt_particle_boundary_set_desc;
 
 /* what one (material, population) has collected */
 typedef struct psum_material_collected {
@@ -215,7 +217,7 @@ typedef struct psum_material_collected {
 } psum_material_collected;
 
 /* builds the material set: one per engine. */
-int psum_engine_particle_boundary_init(psum_engine_t engine, const psum_opt_material_set_desc* set);
+int psum_engine_particle_boundary_init(psum_engine_t engine, const psum_opt_particle_boundary_set_desc* set);
 
 /* those species will work with particle boundary in push. */
 int psum_engine_population_register(psum_engine_t engine, const psum_obj_species_desc* species, const int* populations, int count);
@@ -272,6 +274,8 @@ int psum_engine_particle_vector_create(psum_engine_t engine, psum_obj_particle_v
 int psum_engine_particle_vector_desc_get(psum_engine_t engine, const char* name, psum_obj_particle_vector_desc* out);
 
 int psum_engine_particle_vector_count(psum_engine_t engine, const psum_obj_particle_vector_desc* vector, size_t* count);
+
+int psum_engine_particle_vector_clear(psum_engine_t engine, const psum_obj_particle_vector_desc* vector);
 
 int psum_engine_particle_vector_get_all(psum_engine_t engine, const psum_obj_particle_vector_desc* vector, psum_particles_export* data);
 
@@ -336,7 +340,8 @@ int psum_engine_leapfrog(psum_engine_t engine, const psum_opt_leapfrog_desc* pus
 /* one Boris step (rotation + drift); e_field and b_field are device fields, deposit parameters as above */
 int psum_engine_boris(psum_engine_t engine, const psum_opt_boris_desc* boris);
 
-/* adds weight x charge of every particle onto the scalar field, a device field. */
+/* adds weight x charge of every particle onto the scalar field, a device field. A deposit reads the particles only: one
+ * outside the field's grid is left out, and left as it is, different with push operators. */
 int psum_engine_deposit(psum_engine_t engine, const psum_opt_deposit_desc* deposit);
 
 /* one node value of a field; indices has one entry per grid dimension, range-checked.

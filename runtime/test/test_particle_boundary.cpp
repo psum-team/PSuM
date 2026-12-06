@@ -166,9 +166,9 @@ static void drift(psum_engine_t e, const psum_obj_species_desc& s, double dt) {
 // the set of an engine: the walls, each file one material on it, and the species pushed as its populations
 static void build_set(psum_engine_t e, const psum_opt_stl_geometry* stls, const psum_opt_material_desc* materials, int material_count,
                       std::initializer_list<psum_obj_species_desc> pushed, std::initializer_list<int> populations) {
-    const psum_opt_material_set_desc set{{stls, material_count}, materials, material_count};
-    OK("particle boundary init", psum_engine_particle_boundary_init(e, &set));
+    const psum_opt_particle_boundary_set_desc set{{stls, material_count}, materials, material_count};
     OK("population register", psum_engine_population_register(e, pushed.begin(), populations.begin(), int(pushed.size())));
+    OK("particle boundary init", psum_engine_particle_boundary_init(e, &set));
 }
 
 // electrons to a conductor: taken, and the charge is kept. The same through the leapfrog and the boris operators

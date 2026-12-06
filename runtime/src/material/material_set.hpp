@@ -2,6 +2,7 @@
 #define PSUM_RUNTIME_MATERIAL_SET_HPP
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -14,18 +15,25 @@
 #include "psum_runtime/desc/species_desc.hpp"
 #include "material/material_action.hpp"
 #include "material/material_data.hpp"
+#include "push/particle_operation.hpp"
 #include "particle_container/validator.hpp"
 
 namespace psum_runtime {
 
-    template <typename Particle, template <typename> typename Validator>
-    class multi_material_set {
+    template <typename Particle, template <typename> typename Validator, int Order>
+    class material_set {
     public:
         using material_type = int;                 // the id the router hands back: the stl file the particle met
         using data_t = material::material_data<Particle>;
         using mats_acc = typename data_t::acc_type;
         static_assert(std::is_trivially_copyable_v<mats_acc>, "the table holds these by value");
         using buffer_t = psum::particle_container::device_vector<Particle>;
+
+        struct record_entry {
+            int material;                 // the record's index in the set
+            Particle particle;
+        };
+        using record_buffer_t = psum::particle_container::device_vector<record_entry>;
 
     private:
         using kinds = material::material_kinds<Particle>;
@@ -41,6 +49,9 @@ namespace psum_runtime {
             static constexpr uint8_t charge_given = 1, mass_given = 2, weight_given = 4;
             bool make_atoms;                                        // an ion on a dielectric becomes atoms: an atom species is there to take them
             buffer_t::acc_type atoms;
+            record_buffer_t::acc_type global_record_buffer;
+            psum::field::device_array<size_t>::acc_type record_counts;   // per material: how many of the buffer's entries are its record's
+            bool axisymmetric;
 
             void action(int id, Particle& p, double hx, double hy, double hz, double nx, double ny, double nz) const {
                 if (id < 0 || size_t(id) >= table.size()) return;
@@ -137,6 +148,54 @@ namespace psum_runtime {
                     atoms_from_ion(a, diffuse_policy, wall_temperature, p, hx, hy, hz, nx, ny, nz);
                 absorb(p);
             }
+            template <typename RecordAcc>
+            static void record(const RecordAcc& f, const acc_type& a, Particle& p, double hx, double hy, double hz) {
+                Particle met = p;
+                material_action::set_position(met, material_action::hit_point<Particle>(hx, hy, hz));
+                const size_t k = a.global_record_buffer.push_back(record_entry{f.material, met});
+                sycl::atomic_ref<size_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
+                                    sycl::access::address_space::global_space>(a.record_counts[size_t(f.material)]).fetch_add(1);
+            }
+            template <typename FieldAcc>
+            static bool in_grid(const FieldAcc& field, const Particle& at, bool axisymmetric) {
+                constexpr int G = FieldAcc::Dimension;
+                constexpr bool three_d = particle_operation_detail::pos_dim<decltype(psum::tag::get<psum::tag::property::position>(std::declval<Particle&>()))> == 3;
+                const auto& x = psum::tag::get<psum::tag::property::position>(at);
+                const auto& grid = field.getGrid();
+                if constexpr (G == 2 && three_d) {
+                    if (axisymmetric) {
+                        const Eigen::Vector<double, 2> c = particle_operation_detail::axisym_coords(x);
+                        return c[0] >= grid.get_lower_bounds()[0] && c[0] <= grid.get_upper_bounds()[0]
+                            && c[1] >= grid.get_lower_bounds()[1] && c[1] <= grid.get_upper_bounds()[1];
+                    }
+                }
+                const Eigen::Vector<double, G> c = particle_operation_detail::prefix_coords<G>(x);
+                for (int a = 0; a < G; a++)
+                    if (!(c[a] >= grid.get_lower_bounds()[a] && c[a] <= grid.get_upper_bounds()[a])) return false;
+                return true;
+            }
+            template <typename FieldAcc>
+            static void deposit_charge(const FieldAcc& field, bool axisymmetric, const acc_type& a, const Particle& p, double hx, double hy, double hz) {
+                Particle at = p;
+                material_action::set_position(at, material_action::hit_point<Particle>(hx, hy, hz));
+                deposit_charge(field, at, charge_of(a, p) * weight_of(a, p), axisymmetric);
+            }
+            template <typename FieldAcc>
+            static void deposit_charge(const FieldAcc& field, Particle& at, double weight_charge, bool axisymmetric) {
+                constexpr bool three_d = particle_operation_detail::pos_dim<decltype(psum::tag::get<psum::tag::property::position>(std::declval<Particle&>()))> == 3;
+                if constexpr (FieldAcc::Dimension == 3 && !three_d) {
+                    return;   // a 3d field takes 3d particles only: said before the boundary was built, so not met
+                } else {
+                    if (!in_grid(field, at, axisymmetric)) return;
+                    if constexpr (FieldAcc::Dimension == 2 && three_d)
+                        if (axisymmetric) {
+                            particle_operation::deposit<e_strategy<eCalcDirect, axisymmetricMap, Order>>(at, field, weight_charge);
+                            return;
+                        }
+                    particle_operation::deposit<e_strategy<eCalcDirect, cartesianMap, Order>>(at, field, weight_charge);
+                }
+            }
+
             template <typename Acc>
             static void atoms_from_ion(const Acc& a, int diffuse_policy, double wall_temperature, Particle& p,
                                        double hx, double hy, double hz, double nx, double ny, double nz) {
@@ -169,8 +228,16 @@ namespace psum_runtime {
                             double hx, double hy, double hz, double nx, double ny, double nz) {
                 wall(f, f.took[0].value, a, p, hx, hy, hz, nx, ny, nz);
             }
-            static void act(const typename material::dielectric_material<Particle>::acc_type& f, const acc_type& a, Particle& p,
+            static void act(const typename material::dielectric_material<Particle, 2>::acc_type& f, const acc_type& a, Particle& p,
                             double hx, double hy, double hz, double nx, double ny, double nz) {
+                if (f.deposit && (a.population == PSUM_POPULATION_ELECTRON || a.population == PSUM_POPULATION_ION))
+                    deposit_charge(f.charge, a.axisymmetric, a, p, hx, hy, hz);
+                wall(f, f.deposited[0].value, a, p, hx, hy, hz, nx, ny, nz);
+            }
+            static void act(const typename material::dielectric_material<Particle, 3>::acc_type& f, const acc_type& a, Particle& p,
+                            double hx, double hy, double hz, double nx, double ny, double nz) {
+                if (f.deposit && (a.population == PSUM_POPULATION_ELECTRON || a.population == PSUM_POPULATION_ION))
+                    deposit_charge(f.charge, a.axisymmetric, a, p, hx, hy, hz);
                 wall(f, f.deposited[0].value, a, p, hx, hy, hz, nx, ny, nz);
             }
             static void act(const typename material::downstream_material<Particle>::acc_type& f, const acc_type& a, Particle& p,
@@ -192,6 +259,17 @@ namespace psum_runtime {
                             double, double, double, double, double, double) {
                 collect(f.saw[0].value[size_t(a.population)], a, p);    // every population: kept whole, and it goes on
             }
+            static void act(const typename material::record_material<Particle>::acc_type& f, const acc_type& a, Particle& p,
+                            double hx, double hy, double hz, double, double, double) {
+                collect(f.took[0].value[size_t(a.population)], a, p);
+                record(f, a, p, hx, hy, hz);
+                absorb(p);
+            }
+            static void act(const typename material::transparent_record_material<Particle>::acc_type& f, const acc_type& a, Particle& p,
+                            double hx, double hy, double hz, double, double, double) {
+                collect(f.saw[0].value[size_t(a.population)], a, p);
+                record(f, a, p, hx, hy, hz);
+            }
         };
         static_assert(std::is_trivially_copyable_v<acc_type>, "a kernel takes it by value");
 
@@ -199,22 +277,12 @@ namespace psum_runtime {
         // ---------- the host side ----------
         const data_t& data_of(int id) const { return materials_[size_t(id)]; }
         data_t& data_of(int id) { return materials_[size_t(id)]; }
-        void need_state() const { if (!ready_) throw std::logic_error("multi_material_set: init first"); }
-
-        void rebuild_table() {
-            std::vector<mats_acc> accessors;
-            accessors.reserve(materials_.size());
-            queue_.submit([&](sycl::handler& h) {
-                for (const data_t& m : materials_) accessors.push_back(m.get_access(h));
-            });
-            if (table_ && table_->size() == accessors.size()) table_->copy(accessors);
-            else table_ = table_t(queue_, accessors);
-        }
+        void need_state() const { if (!ready_) throw std::logic_error("material_set: init first"); }
 
     public:
 
-        multi_material_set() = default;
-        explicit multi_material_set(const sycl::queue& q) { init(q); }
+        material_set() = default;
+        explicit material_set(const sycl::queue& q) { init(q); }
 
         void init(const sycl::queue& q) {
             queue_ = q;
@@ -225,9 +293,20 @@ namespace psum_runtime {
         int add_material(data_t&& data) {
             need_state();
             materials_.push_back(std::move(data));
-            rebuild_table();
-            return int(materials_.size()) - 1;
+            const int number = int(materials_.size()) - 1;
+            const auto number_record = [&](auto record_tag) {
+                using record_t = typename decltype(record_tag)::type;
+                if (auto* record = materials_.back().template get_if<record_t>()) {
+                    record->number = number;   // its entries in the record buffer are tagged with it
+                    records_here_ = true;
+                }
+            };
+            number_record(std::type_identity<material::record_material<Particle>>{});
+            number_record(std::type_identity<material::transparent_record_material<Particle>>{});
+            return number;
         }
+
+        bool has_record_material() const { need_state(); return records_here_; }
 
         void set_population(int population) { need_state(); population_ = population; }
 
@@ -245,26 +324,58 @@ namespace psum_runtime {
         template <typename Get>
         void update(Get&& get) {
             need_state();
-            bool moved = false;
-            for (data_t& m : materials_) moved = m.update(get) || moved;
-            if (moved) rebuild_table();
+            for (data_t& m : materials_) m.update(get);
+            if (!table_ || table_->size() != materials_.size()) table_ = table_t(queue_, materials_.size());
+            std::vector<mats_acc> accessors;
+            accessors.reserve(materials_.size());
+            queue_.submit([&](sycl::handler& h) {   // the materials' accessors as they stand now, to the table: one command, outside any push's group
+                for (const data_t& m : materials_) accessors.push_back(m.get_access(h));
+                h.memcpy(table_->data(), accessors.data(), accessors.size() * sizeof(mats_acc));
+            }).wait();
         }
 
         void make_atoms(bool yes) { need_state(); make_atoms_ = yes; }
 
         void neutral_buffer_reserve(size_t count) { need_state(); neutral_buffer().reserve(count); }
 
+        void record_buffer_start(size_t count) {
+            need_state();
+            const size_t room = std::max<size_t>(count / 5, 1024);   // as the leave buffer: a fifth of the species, 1024 at the least
+            if (!records_) {
+                records_.emplace(queue_, 1);
+                record_counts_.emplace(queue_, std::vector<size_t>(materials_.size(), 0));
+            }
+            try {
+                records_->reserve(room);
+            } catch (const std::overflow_error&) {   // the push before met more than there was room for (said then): a fresh buffer
+                records_.emplace(queue_, 1);
+                records_->reserve(room);
+            }
+            record_counts_->copy(std::vector<size_t>(materials_.size(), 0));   // the push's counts start at nought
+        }
+
+        record_buffer_t& record_buffer() { need_state(); return *records_; }
+
+        std::vector<size_t> record_counts() const { need_state(); return (*record_counts_).to_host(); }
+
         material::accumulator_ext::entry collected(int material, int population) { need_state(); return data_of(material).collected(size_t(population)); }
         void reset_collected(int material, int population) { need_state(); data_of(material).reset(size_t(population)); }
-
+        void deposit_axisymmetric(bool yes) { need_state(); deposit_axisymmetric_ = yes; }
         // the atoms a dielectric made
         buffer_t& neutral_buffer() { need_state(); return *atoms_; }
 
         acc_type get_access(sycl::handler& h) const {
             need_state();
-            if (!table_) throw std::logic_error("multi_material_set::get_access: no material");
-            return acc_type{table_->get_access(h), population_, bound_charge_, bound_mass_, bound_weight_,
-                             atom_weight_, ++launches_, given_, make_atoms_, atoms_->get_access(h)};
+            if (!table_) throw std::logic_error("material_set::get_access: no material");
+            if (records_here_ && !records_) throw std::logic_error("material_set::get_access: the record buffer was not started");
+            acc_type acc{table_->get_access(h), population_, bound_charge_, bound_mass_, bound_weight_,
+                         atom_weight_, ++launches_, given_, make_atoms_, atoms_->get_access(h),
+                         {nullptr, nullptr, nullptr, 0}, {nullptr, 0}, deposit_axisymmetric_};
+            if (records_) {   // the record buffer, once a push made it
+                acc.global_record_buffer = records_->get_access(h);
+                acc.record_counts = record_counts_->get_access(h);
+            }
+            return acc;
         }
 
     private:
@@ -274,14 +385,18 @@ namespace psum_runtime {
         bool ready_ = false;
         sycl::queue queue_;
         std::vector<data_t> materials_;
-        std::optional<table_t> table_;   // built on a queue, which the set has only from init(q) on
+        std::optional<table_t> table_;   // the materials' accessors on the device
         int population_ = PSUM_POPULATION_ELECTRON;
         bool make_atoms_ = false;
         mutable uint32_t launches_ = 0;   // one per push: a universe without seeds still gets a different throw each push
         double bound_charge_ = 0.0, bound_mass_ = 0.0, bound_weight_ = 1.0;
         uint8_t given_ = 0;
         double atom_weight_ = 1.0;
+        bool deposit_axisymmetric_ = false;   // what the push to come said of its map
         std::shared_ptr<buffer_t> atoms_;
+        bool records_here_ = false;
+        std::optional<record_buffer_t> records_;
+        std::optional<psum::field::device_array<size_t>> record_counts_;
     };
 
 }

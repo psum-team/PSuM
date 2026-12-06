@@ -518,6 +518,8 @@ int main() {
     CHK_MSG(psum_engine_particle_vector_desc_get(e, "nope", &vd), E(NOT_FOUND, PARTICLE_VECTOR), "no such object in particle_vector about nope");
     auto vnope = pvector("nope", 2);
     CHK(psum_engine_particle_vector_count(e, &vnope, &count), E(NOT_FOUND, PARTICLE_VECTOR));
+    CHK(psum_engine_particle_vector_clear(e, &vnope), E(NOT_FOUND, PARTICLE_VECTOR));
+    CHK(psum_engine_particle_vector_clear(e, nullptr), PSUM_ERR_ARG);
     CHK(psum_engine_particle_vector_create(e, nullptr), PSUM_ERR_ARG);
 
     CHK(psum_engine_particle_vector_save_mas(e, &v, "test_api_vector.mas"), PSUM_OK);

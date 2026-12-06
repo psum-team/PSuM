@@ -114,7 +114,7 @@ int psum_engine_deposit_to_density(psum_engine_t engine, const psum_obj_field_de
     return PSUM_ENG.checked([&] { return PSUM_ENG.deposit_to_density(field, geometry, boundary, scale); });
 }
 
-int psum_engine_particle_boundary_init(psum_engine_t engine, const psum_opt_material_set_desc* set) {
+int psum_engine_particle_boundary_init(psum_engine_t engine, const psum_opt_particle_boundary_set_desc* set) {
     if (!engine) return PSUM_ERR_ARG;
     return PSUM_ENG.checked([&] { return PSUM_ENG.material_init(set); });
 }
@@ -264,6 +264,12 @@ int psum_engine_particle_vector_count(psum_engine_t engine, const psum_obj_parti
     if (!engine) return PSUM_ERR_ARG;
     if (!vector || !count) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("vector or count"); });
     return PSUM_ENG.checked([&] { return PSUM_ENG.particle_vector_count(vector, count); });
+}
+
+int psum_engine_particle_vector_clear(psum_engine_t engine, const psum_obj_particle_vector_desc* vector) {
+    if (!engine) return PSUM_ERR_ARG;
+    if (!vector) return PSUM_ENG.checked([&] { return PSUM_ENG.null_argument("vector"); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.particle_vector_clear(vector); });
 }
 
 int psum_engine_particle_vector_get_all(psum_engine_t engine, const psum_obj_particle_vector_desc* vector, psum_particles_export* data) {

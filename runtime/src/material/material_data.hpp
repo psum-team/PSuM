@@ -14,10 +14,13 @@ namespace material {
 
     template <typename Particle>
     using material_kinds = type_list<keyed_type<PSUM_MATERIAL_CONDUCTOR, conductor_material<Particle>>,
-                                        keyed_type<PSUM_MATERIAL_DIELECTRIC, dielectric_material<Particle>>,
+                                        keyed_type<PSUM_MATERIAL_DIELECTRIC, dielectric_material<Particle, 2>>,
+                                        keyed_type<PSUM_MATERIAL_DIELECTRIC, dielectric_material<Particle, 3>>,
                                         keyed_type<PSUM_MATERIAL_DOWNSTREAM, downstream_material<Particle>>,
                                         keyed_type<PSUM_MATERIAL_COUNT, count_material<Particle>>,
-                                        keyed_type<PSUM_MATERIAL_TRANSPARENT_COUNT, transparent_count_material<Particle>>>;
+                                        keyed_type<PSUM_MATERIAL_TRANSPARENT_COUNT, transparent_count_material<Particle>>,
+                                        keyed_type<PSUM_MATERIAL_RECORD, record_material<Particle>>,
+                                        keyed_type<PSUM_MATERIAL_TRANSPARENT_RECORD, transparent_record_material<Particle>>>;
 
     namespace kinds_detail {
         template <typename List> struct variant_of;
@@ -51,23 +54,23 @@ namespace material {
         void reset(std::size_t population) {
             std::visit([&](auto& content) { content.reset(population); }, data_);
         }
-        // on the host: the parameters the kind keeps behind names, as the doubles stand now; whether any moved
+        // on the host: the parameters the kind keeps behind names, as the doubles stand now
         template <typename Get>
-        bool update(Get&& get) {
-            return std::visit([&](auto& content) { return content.update(get); }, data_);
+        void update(Get&& get) {
+            std::visit([&](auto& content) { content.update(get); }, data_);
         }
     };
 
-    // the five, built on a queue
+    
     template <typename Particle>
     conductor_material<Particle> make_conductor(const sycl::queue& q, int diffuse_policy = PSUM_DIFFUSE_KEEP_SPEED, double wall_temperature = 273.15,
                                                const char* wall_temperature_name = nullptr) {
         return conductor_material<Particle>(q, diffuse_policy, wall_temperature, wall_temperature_name);
     }
-    template <typename Particle>
-    dielectric_material<Particle> make_dielectric(const sycl::queue& q, int diffuse_policy = PSUM_DIFFUSE_KEEP_SPEED, double wall_temperature = 273.15,
-                                                 const char* wall_temperature_name = nullptr) {
-        return dielectric_material<Particle>(q, diffuse_policy, wall_temperature, wall_temperature_name);
+    template <typename Particle, int G>
+    dielectric_material<Particle, G> make_dielectric(const sycl::queue& q, int diffuse_policy = PSUM_DIFFUSE_KEEP_SPEED, double wall_temperature = 273.15,
+                                                 const char* wall_temperature_name = nullptr, const char* deposit_field_name = nullptr) {
+        return dielectric_material<Particle, G>(q, diffuse_policy, wall_temperature, wall_temperature_name, deposit_field_name);
     }
     template <typename Particle>
     downstream_material<Particle> make_downstream(const sycl::queue& q, double voltage_threshold, const char* voltage_threshold_name = nullptr) {
@@ -77,6 +80,10 @@ namespace material {
     count_material<Particle> make_count(const sycl::queue& q) { return count_material<Particle>(q); }
     template <typename Particle>
     transparent_count_material<Particle> make_transparent_count(const sycl::queue& q) { return transparent_count_material<Particle>(q); }
+    template <typename Particle>
+    record_material<Particle> make_record(const sycl::queue& q) { return record_material<Particle>(q); }
+    template <typename Particle>
+    transparent_record_material<Particle> make_transparent_record(const sycl::queue& q) { return transparent_record_material<Particle>(q); }
 
     template <typename Particle>
     using material_data = variant_material<material_kinds<Particle>>;
