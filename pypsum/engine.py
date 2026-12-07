@@ -66,6 +66,10 @@ class Engine:
         self._properties = None                   # what the universe binds to its particles: asked once
         self._scratch_count = 0                   # how many scratch files of this engine have been made
         self._poisson_of = {}                     # a pair of fields per grid and side, for a solve across sides
+        self._populations = {}                    # the populations registered, kept until the particle boundary is made
+        self._registered = []                     # the species the runtime has as populations, once the boundary is made
+        self._boundary = None                     # the particle boundary's materials, from particle_boundary() until the
+        self._boundary_built = False              # runtime has them; the populations go to the runtime first, once
 
     handle = property(lambda s: s.engine)
 
@@ -84,10 +88,15 @@ class Engine:
                 pass
 
     # ---- the one place a code becomes an exception ----
+    _PUSH_PORTS = ()                            # set below: the ports that move or read particles in a way a push does
+
     def call(self, port, *args):
         """A port of pypsum.capi on this engine. Its code comes back if it is PSUM_OK; any other
         raises PsumError, carrying the code and what the runtime said of it -- taken off the
         engine, so that the exception holds exactly its own failure and the engine none of it."""
+        if self._boundary is not None and not self._boundary_built and port in Engine._PUSH_PORTS:
+            raise RuntimeError("the particle boundary is given but not made: its populations are not registered yet -- "
+                               "population_register({species: Population...}) -- and a push now would go free of every surface")
         with self._lock:                          # ctypes lets the GIL go for the duration of a C call
             code = port(self.engine, *args)
             if code == C.PSUM_OK:
@@ -169,15 +178,30 @@ class Engine:
         return self._vector(d, status)
 
     def particle_boundary(self, materials):
-        """The engine's one material set: the surfaces, each a Material with what it does to what meets it. A push
+        """The engine's one particle boundary: the surfaces, each a Material with what it does to what meets it. A push
         deals every registered species' particle that meets one as the material has it; population_register says which
-        species, as what. Nothing of the set changes afterwards. The materials are the engine's from here: their
-        collected and reset ask them."""
+        species, as what. The runtime takes the populations first, and once; this layer keeps what is given of either
+        until both are, and makes the boundary then -- so that the two may come in either order. Until the boundary is
+        made no push goes: it would go free of every surface. Once made, nothing of it changes; the materials are the
+        engine's from then, and their collected, reset and recorded ask them."""
+        if self._boundary_built:
+            raise RuntimeError("the engine has a particle boundary already: one per engine")
         materials = list(materials)
         for material in materials:
             if not isinstance(material, Material):
-                raise TypeError(f"a material is a Material -- pypsum.Material(kind, file); {material!r} given")
-        d = C.psum_opt_material_set_desc()
+                raise TypeError(f"a material is a Material -- pypsum.Material(kind, body); {material!r} given")
+        self._boundary = materials
+        self._make_particle_boundary()
+        return materials
+
+    def _make_particle_boundary(self):
+        """The boundary, once its materials and its populations both are given: the populations go to the runtime
+        first, all of them in one call, and the boundary after."""
+        materials = self._boundary
+        if materials is None or self._boundary_built or not self._populations:
+            return
+        self._register()
+        d = C.psum_opt_particle_boundary_set_desc()
         stls = (C.psum_opt_stl_geometry * len(materials))()
         for slot, material in zip(stls, materials):
             slot.file, slot.scale = _b(material.body.file), material.body.scale
@@ -190,23 +214,46 @@ class Engine:
             slot.wall_temperature_name, slot.wall_temperature = material.wall_temperature
             slot.voltage_threshold_name, slot.voltage_threshold = material.voltage_threshold
             slot.stl = i
+            slot.record_vector, slot.charge_field = _b(material.record_vector), _b(material.charge_field)
         d.materials, d.material_count = array, len(materials)
         self.call(C.psum_engine_particle_boundary_init, _byref(d))     # all the descriptor points to lives until here
+        self._boundary_built = True
         for i, material in enumerate(materials):
             material.sim, material.index = self, i
-        return materials
 
-    def population_register(self, populations):
-        """The species a push deals with the material set, each as a population: {species: Population}. The species
-        are the engine's already, species() having made them; the one registered as Population.Atom is where the atoms
-        off a wall go."""
-        items = list(populations.items())
-        for species, population in items:
-            if not isinstance(population, Population):
-                raise TypeError(f"a population is a Population; {population!r} given for {species!r}")
+    def _register(self):
+        """What is registered so far goes to the runtime, in one call; a species twice is the runtime's to refuse."""
+        items = list(self._populations.items())
         taken = (C.psum_obj_species_desc * len(items))(*[species._desc for species, _ in items])
         kinds = (ctypes.c_int * len(items))(*[population.value for _, population in items])
         self.call(C.psum_engine_population_register, taken, kinds, len(items))
+        self._registered.extend(species for species, _ in items)
+        self._populations = {}
+
+    def population_register(self, populations):
+        """The species a push deals with the particle boundary, each as a population: {species: Population}. The
+        species are the engine's already, species() having made them; the one registered as Population.Atom is where
+        the atoms off a wall go. Kept until the boundary's materials are given too -- particle_boundary -- when the
+        boundary is made; given after those, the boundary is made here and now. A species is registered once; more
+        after the boundary is made is the runtime's to take or refuse."""
+        populations = dict(populations)
+        for species, population in populations.items():
+            if not isinstance(population, Population):
+                raise TypeError(f"a population is a Population; {population!r} given for {species!r}")
+            if any(species is had for had in self._populations) or any(species is had for had in self._registered):
+                raise TypeError(f"the species {species.name!r} is registered twice")
+        self._populations.update(populations)
+        if self._boundary is None:
+            return self
+        if self._boundary_built:
+            try:
+                self._register()
+            except Exception:
+                for species in populations:
+                    self._populations.pop(species, None)
+                raise
+        else:
+            self._make_particle_boundary()
         return self
 
     def poisson(self, kind, grid, *, edges, backend=None, options=None, epsilon=8.854e-12, conductors=(),
@@ -411,3 +458,7 @@ class Engine:
         """MasFile, the writer of particle files: a module of its own, built on its own."""
         from . import mas_file_py
         return mas_file_py.MasFile
+
+
+Engine._PUSH_PORTS = tuple(C.__getattr__(name) for name in ("psum_engine_drift", "psum_engine_leapfrog", "psum_engine_boris", "psum_engine_deposit",
+                                                            "psum_engine_particles_append_deposit"))

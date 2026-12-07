@@ -61,6 +61,8 @@ class MaterialKind(_Enum):
     Downstream = C.PSUM_MATERIAL_DOWNSTREAM
     Count = C.PSUM_MATERIAL_COUNT
     TransparentCount = C.PSUM_MATERIAL_TRANSPARENT_COUNT
+    Record = C.PSUM_MATERIAL_RECORD
+    TransparentRecord = C.PSUM_MATERIAL_TRANSPARENT_RECORD
 
 
 class Population(_Enum):

@@ -6,6 +6,7 @@ import numpy as np
 from . import capi as C
 from ._common import _Object, _byref, _doubles, _ints, _ref
 from .enums import Boundary, Geometry
+from .stl_outline import outline as _outline
 
 
 def _block(field):
@@ -206,7 +207,7 @@ class Field(_Object):
         return self._call(C.psum_engine_field_plot, path, variable_names, time)
 
     def image(self, path=None, *, component=None, slice=None, average=None, limits=None, size=(640, 480), cmap="viridis",
-              equal=False):
+              equal=False, outline=(), points=None):
         """The field as a picture, drawn here and not by the runtime: a line for a field of one dimension, a coloured map for
         one of two, and for one of three a map of what is looked at -- a slice, a plane through the grid (slice: the axis it
         lies across, and a place on it; through the middle without one), or the mean along an axis (average: the axis).
@@ -221,6 +222,14 @@ class Field(_Object):
 
         Where anything sits is fixed by the grid and the size alone: the numbers' range changes the colours and what the
         colour bar says, never where the axes and the bar are, so that the pictures of one grid lie side by side.
+
+        outline: STL surfaces drawn over the map -- a Body, a Conductor, a Dielectric or a Material; an item may
+        carry a name for a legend and a style, a dict of color, linewidth, alpha and
+        linestyle for it alone: ("mirror", walls, {"color": "blue"}) -- in black without one (outline says the rest).
+        Over a map of two dimensions, the lines where each meets the plane z = 0, where
+        the particles are; over a slice, where it meets the slice's plane; over a mean along an axis, every edge of each
+        seen along it. points: a Species, read, or a ParticleExport, its particles drawn as dots -- over a slice, those
+        in the slice's cell alone. Neither is for a line.
 
         A path: the picture is written there, as a PNG. What comes back either way is the picture's pixels, an array of
         (height, width, 4), the rows from the top. matplotlib is wanted; nothing is displayed."""
@@ -240,6 +249,8 @@ class Field(_Object):
                 values, shown_as = values[..., component], f"{self.name}[{component}]"
         if self.dim < 3 and (slice is not None or average is not None):
             raise TypeError(f"slice and average say what of a field of three dimensions is shown; this field has {self.dim}")
+        if self.dim == 1 and (outline or points is not None):
+            raise TypeError("an outline or points go over a map, a picture of two dimensions; this field has one")
         if self.dim == 3:
             if slice is not None and average is not None:
                 raise TypeError("a field of three dimensions is shown as a slice or as the mean along an axis: slice or average, not both")
@@ -260,8 +271,9 @@ class Field(_Object):
                 values = values.mean(axis=axis)
             kept = [a for a in range(3) if a != axis]
             what = f"{what} {'xyz'[axis]}" + ("" if average is not None else f" = {self.axis_values(axis)[place]:+.3e}")
+            plane = (axis, self.axis_values(axis)[place]) if average is None else None     # the slice's own plane
         else:
-            kept, what = list(range(self.dim)), ""
+            kept, what, plane = list(range(self.dim)), "", (2, 0.0)          # a field of two dimensions lies in z = 0
         low, high = (float(values.min()), float(values.max())) if limits is None else (float(limits[0]), float(limits[1]))
         if limits is not None:
             quarter, three_quarters = (float(v) for v in np.percentile(values, [25, 75]))
@@ -300,6 +312,14 @@ class Field(_Object):
             bar.set_ticks([low + (high - low) * i / 4 for i in range(5)])
             bar.ax.yaxis.set_major_formatter(_Fixed())
             bar.ax.tick_params(labelsize=8)
+            if outline:                                        # the surfaces, over the map: where they meet the plane shown
+                _outline(axes, outline, plane=plane, axes_kept=(kept[0], kept[1]), mode="projection" if plane is None else "section")
+            if points is not None:                             # the particles, over the map: a Species is read first
+                where = np.asarray((points.read() if hasattr(points, "read") else points).positions)
+                if plane is not None and self.dim == 3:
+                    cell = (self.grid.upper[axis] - self.grid.lower[axis]) / self.shape[axis]
+                    where = where[np.abs(where[:, axis] - plane[1]) <= cell]  # of a slice, those in its cell alone
+                axes.scatter(where[:, kept[0]], where[:, kept[1]], s=3, color="0.15", linewidths=0, alpha=0.5, zorder=5)
         if path:
             figure.savefig(path, format="png", dpi=100)
         figure.canvas.draw()

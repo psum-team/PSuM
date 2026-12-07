@@ -75,8 +75,11 @@ class Species(_Object):
         return accepted.value
 
     def deposit(self, into, *, kind, weight=None):
-        """Deposit the charge of every particle onto a field, with no push. kind, into and
-        weight as in push."""
+        """Deposit the charge of every particle onto a field, with no push. kind and into as in
+        push. weight is what each particle deposits, in place of its own weight times its
+        charge -- not a factor on them: electrons of weight 3 deposit -3 each without it, -1
+        with weight=-1, +1 with weight=1. The deposit reads the particles only: one outside
+        the field's grid lays nothing, and stays as it is."""
         d = C.psum_opt_deposit_desc()
         d.species, d.field, d.e_id, d.weight = _b(self.name), self._name_of(into), kind.value, _NOT_GIVEN if weight is None else weight
         self.sim.call(C.psum_engine_deposit, _byref(d))
@@ -93,6 +96,9 @@ class Species(_Object):
         kind says how `field` is to be read: a potential whose gradient is taken, or E
         itself, and in which geometry. It has no default on purpose -- the one that would
         suit most runs reads an axisymmetric potential the wrong way, and nothing would say so.
+        A dielectric boundary lays the charge of what it takes by the same map: in an
+        axisymmetric run -- particles in space, fields over z and r -- give an axisymmetric
+        Kind to every push, or their charge lands by x and y.
 
         q_m left out: the species' own charge over mass; an error if the species has none.
         into: a field the charge is deposited into before the push. weight left out: the
@@ -118,7 +124,8 @@ class Species(_Object):
     def drift(self, dt, *, kind=None, into=None, weight=None):
         """Move positions only. into: a field to deposit into; with one, kind says how the
         deposit maps the particles onto the field, as in push, and has no default for the same
-        reason. weight as in push."""
+        reason. weight as in push. kind says too how a dielectric boundary lays the charge of
+        what it takes: in an axisymmetric run give the axisymmetric Kind, into or no into."""
         if into is not None and kind is None:
             raise TypeError("drift with into= needs kind: how the deposit maps onto the field, a Kind")
         d = C.psum_opt_drift_desc()

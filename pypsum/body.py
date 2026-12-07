@@ -5,20 +5,27 @@ import struct
 import numpy as np
 
 
-def stl_center(path):
-    """The centre of an STL's bounding box, from its vertices: ascii or binary."""
+def stl_triangles(path):
+    """An STL's triangles, ascii or binary: an array of (n, 3, 3), a triangle's three points each."""
     raw = open(path, "rb").read()
     if raw[:5].lower() == b"solid" and b"facet" in raw[:2048]:
         vertices = np.array([[float(x) for x in m] for m in re.findall(rb"vertex\s+(\S+)\s+(\S+)\s+(\S+)", raw)])
-    else:
-        count = struct.unpack("<I", raw[80:84])[0]
-        record = np.dtype([("normal", "<3f4"), ("vertices", "<(3,3)f4"), ("attribute", "<u2")])
-        vertices = np.frombuffer(raw, dtype=record, count=count, offset=84)["vertices"].reshape(-1, 3)
+        return vertices.reshape(-1, 3, 3)
+    count = struct.unpack("<I", raw[80:84])[0]
+    record = np.dtype([("normal", "<3f4"), ("vertices", "<(3,3)f4"), ("attribute", "<u2")])
+    return np.frombuffer(raw, dtype=record, count=count, offset=84)["vertices"].astype(np.float64)
+
+
+def stl_center(path):
+    """The centre of an STL's bounding box, from its vertices."""
+    vertices = stl_triangles(path).reshape(-1, 3)
     return (vertices.min(axis=0) + vertices.max(axis=0)) / 2.0
 
 
 class Body:
-    """A closed body an STL draws, put in space: what a Conductor or a Dielectric is made of.
+    """A closed body an STL draws, put in space: the one way pypsum has of holding an STL. A Conductor, a Dielectric
+    and a Material are made of one, and outline() draws one. An STL's path is never given elsewhere: it is made a
+    Body first, scaled and moved as wanted.
     The vertices are scaled, then moved by translate. center moves the body so that its bounding
     box is about the origin: for an STL in coordinates of its own, a tomography's voxels. The
     runtime reads the file when a Poisson slot takes the body; here it is read only for center."""
@@ -32,3 +39,11 @@ class Body:
 
     def __repr__(self):
         return f"<Body {self.file}, scale {self.scale:g}, translate {self.translate}>"
+
+
+def as_body(body):
+    """What a conductor, a dielectric, a material or an outline takes for a body: a Body, and nothing else -- an STL's
+    path is made one first, scaled and moved as wanted."""
+    if not isinstance(body, Body):
+        raise TypeError(f"a body is a Body -- pypsum.Body(file, scale=..., translate=..., center=...); {body!r} given")
+    return body

@@ -10,7 +10,9 @@ from .particle_export import ParticleExport
 class ParticleVector(_Object):
     """A vector of particles the engine holds, to be inserted into a species. Particles enter
     the engine from mas files: load the file into a vector, insert the vector. What such a
-    file holds, Engine.particle_vector_layout says."""
+    file holds, Engine.particle_vector_layout says. A Material of the Record kinds has one of
+    its own, made by the engine: every push puts in it what met the material, and it is had
+    with Engine.particle_vector_of(name) -- or Material.recorded() -- and emptied with clear()."""
 
     @property
     def dim(self):
@@ -31,6 +33,12 @@ class ParticleVector(_Object):
 
     def save(self, path):
         self.sim.call(C.psum_engine_particle_vector_save_mas, self._ref(), path)
+        return self
+
+    def clear(self):
+        """The vector holds nothing after. A record's vector, filled by every push, is emptied by this once what it
+        holds is taken -- inserted into a species, read, saved."""
+        self.sim.call(C.psum_engine_particle_vector_clear, self._ref())
         return self
 
     def read(self):
