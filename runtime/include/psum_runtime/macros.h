@@ -33,6 +33,9 @@ enum { PSUM_BOUNDARY_FULL_VOLUME = 0, PSUM_BOUNDARY_HALF_VOLUME = 1 };
 /* how a field reduce folds its nodes: one number per component */
 enum { PSUM_REDUCE_SUM = 0, PSUM_REDUCE_MAX = 1, PSUM_REDUCE_MIN = 2 };
 
+/* what a standalone deposit lays for a particle: its weight x charge or its weight alone */
+enum { PSUM_DEPOSIT_CHARGE = 0, PSUM_DEPOSIT_COUNT = 1 };
+
 /* how a 2d cartesian grid reads a body: cut it at z = body_slice_z, or keep every (x, y) whose
  * vertical line meets it */
 enum { PSUM_BODY_SLICE = 0, PSUM_BODY_PROJECT = 1 };

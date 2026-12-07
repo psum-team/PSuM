@@ -382,9 +382,14 @@ int psum_engine_field_add(psum_engine_t engine, const psum_obj_field_desc* field
     return PSUM_ENG.checked([&] { return PSUM_ENG.field_add(field, value); });
 }
 
-int psum_engine_field_add_field(psum_engine_t engine, const psum_obj_field_desc* dst, const psum_obj_field_desc* src) {
+int psum_engine_field_axpby(psum_engine_t engine, double a, const psum_obj_field_desc* x, double b, const psum_obj_field_desc* y) {
     if (!engine) return PSUM_ERR_ARG;
-    return PSUM_ENG.checked([&] { return PSUM_ENG.field_add_field(dst, src); });
+    return PSUM_ENG.checked([&] { return PSUM_ENG.field_axpby(a, x, b, y); });
+}
+
+int psum_engine_field_interp(psum_engine_t engine, const psum_obj_field_desc* field, int order, const double* points, size_t count, double* out) {
+    if (!engine) return PSUM_ERR_ARG;
+    return PSUM_ENG.checked([&] { return PSUM_ENG.field_interp(field, order, points, count, out); });
 }
 
 int psum_engine_deposit(psum_engine_t engine, const psum_opt_deposit_desc* deposit) {

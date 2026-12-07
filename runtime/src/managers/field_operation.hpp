@@ -377,9 +377,9 @@ namespace psum_runtime {
         using is_host_field = typename field_manager<Universe>::template is_host_field<T>;
 
         template <typename V, typename W>
-        static void plus(V& v, const W& s) {
-            if constexpr (std::is_arithmetic_v<V>) v = V(double(v) + double(s));
-            else for (int c = 0; c < int(v.size()); c++) v[c] = typename V::Scalar(double(v[c]) + double(s[c]));
+        static void plus(V& v, const W& s, double a = 1.0, double b = 1.0) {
+            if constexpr (std::is_arithmetic_v<V>) v = V(a * double(s) + b * double(v));
+            else for (int c = 0; c < int(v.size()); c++) v[c] = typename V::Scalar(a * double(s[c]) + b * double(v[c]));
         }
         template <typename V, typename W>
         static void convert(V& v, const W& s) {
@@ -405,11 +405,11 @@ namespace psum_runtime {
             else f.for_each([&](sycl::handler&) { return add; });
         }
 
-        // dst += src node by node (dims/QS must match). Both on the device: one kernel, nothing
-        // comes down. A host field is added where it lies. Only a device field fed by a host one
+        // y = a * x + b * y node by node (dims/QS must match; x may be y). Both on the device: one kernel, nothing
+        // comes down. A host field is worked where it lies. Only a device field fed by a host one
         // goes through the host
         template <typename DField, typename SField>
-        static status add_elementwise(DField& dst, SField& src) {
+        static status axpby_elementwise(DField& dst, SField& src, double a, double b) {
             using D = std::remove_cvref_t<DField>;
             using S = std::remove_cvref_t<SField>;
             if constexpr (D::Dimension != S::Dimension || D::QuantitySize != S::QuantitySize) {
@@ -419,17 +419,17 @@ namespace psum_runtime {
             } else if constexpr (!is_host_field<D>::value && !is_host_field<S>::value) {
                 dst.for_each([&](sycl::handler& h) {
                     auto s = src.get_access(h);
-                    return [=](size_t i, typename D::Value& v) { plus(v, s(i)); };
+                    return [=](size_t i, typename D::Value& v) { plus(v, s(i), a, b); };
                 });
                 return PSUM_OK;
             } else if constexpr (is_host_field<D>::value) {
                 const auto hs = host_view(src);
-                dst.for_each([&](size_t i, typename D::Value& v) { plus(v, hs[i]); });
+                dst.for_each([&](size_t i, typename D::Value& v) { plus(v, hs[i], a, b); });
                 return PSUM_OK;
             } else {
                 const auto hs = host_view(src);
                 auto hd = dst.getContent().to_host();
-                for (size_t k = 0; k < hd.size(); k++) plus(hd[k], hs[k]);
+                for (size_t k = 0; k < hd.size(); k++) plus(hd[k], hs[k], a, b);
                 dst.copy(hd);
                 return PSUM_OK;
             }
@@ -493,9 +493,76 @@ namespace psum_runtime {
             if (!dst_name || !src_name) return null_argument(fail, "dst_name or src_name");
             return through(dst_name, src_name, fail, [](auto& dst, auto& src) { return copy_elementwise(dst, src); });
         }
-        status add_from(failure& fail, const char* dst_name, const char* src_name) {
-            if (!dst_name || !src_name) return null_argument(fail, "dst_name or src_name");
-            return through(dst_name, src_name, fail, [](auto& dst, auto& src) { return add_elementwise(dst, src); });
+        status axpby(failure& fail, double a, const char* x_name, double b, const char* y_name) {
+            if (!x_name || !y_name) return null_argument(fail, "x_name or y_name");
+            return through(y_name, x_name, fail, [&](auto& y, auto& x) { return axpby_elementwise(y, x, a, b); });
+        }
+
+        template <int Order, typename Pos, typename Acc>
+        static decltype(auto) value_at(const Pos& x, const Acc& acc) {
+            if constexpr (Order == 0) return psum::field::interp_nearest(x, acc);
+            else return psum::field::interp_B_spline<Order>(x, acc);
+        }
+
+        template <int Order, typename F>
+        static void interp_points_of(F& f, size_t count, const double* points, double* out) {
+            using Field = std::remove_cvref_t<F>;
+            using Value = typename Field::Value;
+            constexpr int D = Field::Dimension, Q = Field::QuantitySize;
+            if constexpr (is_host_field<Field>::value) {
+                for (size_t k = 0; k < count; k++) {
+                    Eigen::Vector<double, D> x;
+                    for (int d = 0; d < D; d++) x[d] = points[k * D + d];
+                    const Value v = value_at<Order>(x, f);
+                    if constexpr (Q == 1) out[k] = double(v);
+                    else for (int c = 0; c < Q; c++) out[k * Q + c] = v[c];
+                }
+            } else {
+                using Reading = std::pair<typename Field::Position, Value>;     // a point and the value read there
+                std::vector<Reading> readings(count);
+                for (size_t k = 0; k < count; k++)
+                    readings[k].first = Eigen::Map<const typename Field::Position>(points + k * D);
+                psum::field::device_array<Reading> up(f.getQueue(), readings);
+                up.for_each([&](sycl::handler& h) {
+                    auto acc = f.get_access(h);
+                    return [=](Reading& r) { r.second = value_at<Order>(r.first, acc); };
+                });
+                const auto back = up.to_host();
+                for (size_t k = 0; k < count; k++) {
+                    if constexpr (Q == 1) out[k] = double(back[k].second);
+                    else for (int c = 0; c < Q; c++) out[k * Q + c] = back[k].second[c];
+                }
+            }
+        }
+
+        template <typename F>
+        static status interp_points(F& f, failure& fail, int order, const double* points, size_t count, double* out) {
+            using Field = std::remove_cvref_t<F>;
+            constexpr int D = Field::Dimension;
+            const auto& lo = f.getGrid().get_lower_bounds();
+            const auto& hi = f.getGrid().get_upper_bounds();
+            for (size_t k = 0; k < count; k++)
+                for (int d = 0; d < D; d++) {
+                    const double x = points[k * D + d];
+                    if (!(x >= lo[d] && x <= hi[d]))
+                        return fail.report(PSUM_ERR_ARG, "point " + std::to_string(k) + " lies off the grid: axis " + std::to_string(d) +
+                            " coordinate " + std::to_string(x) + " outside [" + std::to_string(lo[d]) + ", " + std::to_string(hi[d]) + "]");
+                }
+            if (count == 0) return PSUM_OK;
+            switch (order) {
+                case 0: interp_points_of<0>(f, count, points, out); return PSUM_OK;
+                case 1: interp_points_of<1>(f, count, points, out); return PSUM_OK;
+                case 2: interp_points_of<2>(f, count, points, out); return PSUM_OK;
+                case 3: interp_points_of<3>(f, count, points, out); return PSUM_OK;
+                default: interp_points_of<4>(f, count, points, out); return PSUM_OK;
+            }
+        }
+
+        status interp(failure& fail, const char* name, int order, const double* points, size_t count, double* out) {
+            if (!points || !out) return null_argument(fail, "points or out");
+            return either(fail,
+                [&](failure& f) { return fields_.dispatch_field(name, f, [&](auto& fd) { return interp_points(fd, f, order, points, count, out); }); },
+                [&](failure& f) { return fields_.dispatch_host_field(name, f, [&](auto& fh) { return interp_points(fh, f, order, points, count, out); }); });
         }
 
     };

@@ -128,7 +128,8 @@ typedef struct psum_opt_deposit_desc {
     const char* species;
     const char* field;
     int e_id;
-    double weight;               /* weight x charge per particle; NaN: see the particle constants */
+    double weight;               /* The value contributed by a single particle on the field */
+    int kind;                    /* when weight is NaN: use weight x charge if PSUM_DEPOSIT_CHARGE, and use weight alone if PSUM_DEPOSIT_COUNT */
 } psum_opt_deposit_desc;
 
 /* read-back struct of arrays. Count and dim are always filled, an array when it is not NULL (all NULL: the
@@ -314,8 +315,11 @@ int psum_engine_particles_get_all(psum_engine_t engine, const psum_obj_species_d
 
 /* in-place += value on every node (background charge & friends) */
 int psum_engine_field_add(psum_engine_t engine, const psum_obj_field_desc* field, double value);
-/* dst += src element-wise (matching dims/QS) */
-int psum_engine_field_add_field(psum_engine_t engine, const psum_obj_field_desc* dst, const psum_obj_field_desc* src);
+/* y = a * x + b * y element-wise. The two fields must agree in dims, QS and node count */
+int psum_engine_field_axpby(psum_engine_t engine, double a, const psum_obj_field_desc* x, double b, const psum_obj_field_desc* y);
+
+/* points[i * dim + d] = p_i[d]; out[i * QS + j] = result_i[j]. order <= 4 */
+int psum_engine_field_interp(psum_engine_t engine, const psum_obj_field_desc* field, int order, const double* points, size_t count, double* out);
 
 int psum_engine_poisson_init(psum_engine_t engine, const psum_opt_poisson_desc* poisson);
 

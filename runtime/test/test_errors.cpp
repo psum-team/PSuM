@@ -9,6 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 // ---------------- a check is its line: got against want ----------------
 static int fails = 0, checks = 0;
@@ -289,7 +290,72 @@ int main() {
     auto on_h = field("on_h");
     CHK(psum_engine_field_create(e, &on_h, &h), PSUM_OK);         // 9 x 9 nodes
     forget(e);   // the words read next are this call's alone
-    CHK_MSG(psum_engine_field_add_field(e, &c, &on_h), PSUM_ERR_ARG, "invalid argument in field about on_h; + PSUM_ERR_ARG in field about c");
+    CHK_MSG(psum_engine_field_axpby(e, 1.0, &on_h, 1.0, &c), PSUM_ERR_ARG, "invalid argument in field about on_h; + PSUM_ERR_ARG in field about c");
+    // ---------------- axpby: y = a * x + b * y, node by node ----------------
+    auto x1 = field("x1"), y1 = field("y1");
+    ALL_OK(psum_engine_field_create(e, &x1, &g), psum_engine_field_create(e, &y1, &g));
+    ALL_OK(psum_engine_field_fill(e, &x1, 2.0), psum_engine_field_fill(e, &y1, 5.0));
+    ALL_OK(psum_engine_field_axpby(e, 3.0, &x1, -1.0, &y1), psum_engine_field_get_node(e, &y1, node, &node_value));
+    CHK(node_value, 1.0);                        // 3 * 2 - 5
+    ALL_OK(psum_engine_field_axpby(e, 0.0, &x1, 0.5, &y1), psum_engine_field_get_node(e, &y1, node, &node_value));
+    CHK(node_value, 0.5);                        // y *= 0.5: the x term is nought
+    ALL_OK(psum_engine_field_axpby(e, 1.0, &x1, 0.0, &y1), psum_engine_field_get_node(e, &y1, node, &node_value));
+    CHK(node_value, 2.0);                        // y = x
+    ALL_OK(psum_engine_field_axpby(e, 1.0, &y1, 1.0, &y1), psum_engine_field_get_node(e, &y1, node, &node_value));
+    CHK(node_value, 4.0);                        // x is y: doubled
+    ALL_OK(psum_engine_field_fill(e, &y1, 5.0), psum_engine_field_copy(e, &c, &y1), psum_engine_field_axpby(e, -1.0, &x1, 1.0, &c), psum_engine_field_get_node(e, &c, node, &node_value));
+    CHK(node_value, 3.0);                        // y1 - x1
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_field_axpby(e, 1.0, nullptr, 1.0, &y1), PSUM_ERR_ARG, "a pointer argument that must not be null is: x or y");
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_field_axpby(e, 1.0, &gone, 1.0, &y1), E(NOT_FOUND, FIELD), "no such object in field about gone");
+    // ---------------- interp: the field's values at points (each 2 doubles in the field's own coordinates) ----------------
+    double vals[9] = {};
+    const double at_node[2] = {3.0 / 16, 4.0 / 32}, twice[4] = {3.0 / 16, 4.0 / 32, 0.5, 0.5};
+    ALL_OK(psum_engine_field_interp(e, &c, 1, at_node, 1, vals));
+    CHK(std::fabs(vals[0] - 3.0) < 1e-12, 1);            // c is 3 on every node: so it is between them
+    for (int order = 1; order <= 4; order++) {           // every order reads a constant field as that constant
+        ALL_OK(psum_engine_field_interp(e, &c, order, twice, 2, vals));
+        CHK(std::fabs(vals[0] - 3.0) < 1e-12 && std::fabs(vals[1] - 3.0) < 1e-12, 1);   // count is honoured
+    }
+    ALL_OK(psum_engine_field_fill(e, &h0, 7.5), psum_engine_field_interp(e, &h0, 1, at_node, 1, vals));
+    CHK(std::fabs(vals[0] - 7.5) < 1e-12, 1);            // a host field is read where it lies
+    auto v3 = field("v3", true, 3);
+    ALL_OK(psum_engine_field_create(e, &v3, &g), psum_engine_field_fill(e, &v3, 2.0), psum_engine_field_interp(e, &v3, 1, twice, 2, vals));
+    for (int k = 0; k < 6; k++) CHK(std::fabs(vals[k] - 2.0) < 1e-12, 1);   // quantity size 3: three doubles per point
+    {   // on_h: [0, 1]^2 in 8 x 8 cells (9 x 9 nodes, a spacing of 1/8), linear in the nodes' indices: order 1 reads a node
+        // as its own value and the way between two neighbours as the mean
+        std::vector<double> block(9 * 9);
+        for (int k = 0; k < 9 * 9; k++) block[k] = k;
+        const double on[2] = {3.0 / 8, 4.0 / 8}, mid[2] = {3.5 / 8, 4.0 / 8};
+        double v34 = -1.0, v44 = -1.0;
+        const int node44[2] = {4, 4};
+        ALL_OK(psum_engine_field_set_block(e, &on_h, block.data()), psum_engine_field_get_node(e, &on_h, node, &v34), psum_engine_field_get_node(e, &on_h, node44, &v44));
+        ALL_OK(psum_engine_field_interp(e, &on_h, 1, on, 1, vals));
+        CHK(std::fabs(vals[0] - v34) < 1e-12, 1);
+        ALL_OK(psum_engine_field_interp(e, &on_h, 1, mid, 1, vals));
+        CHK(std::fabs(vals[0] - (v34 + v44) / 2) < 1e-12, 1);
+        const double near34[2] = {3.2 / 8, 4.0 / 8}, near44[2] = {3.7 / 8, 4.0 / 8};
+        ALL_OK(psum_engine_field_interp(e, &on_h, 0, near34, 1, vals));
+        CHK(std::fabs(vals[0] - v34) < 1e-12, 1);        // order 0: the value of the nearest node
+        ALL_OK(psum_engine_field_interp(e, &on_h, 0, near44, 1, vals));
+        CHK(std::fabs(vals[0] - v44) < 1e-12, 1);
+    }
+    forget(e);   // the words read next are this call's alone
+    const double astray[4] = {3.0 / 16, 4.0 / 32, 1.5, 0.25};
+    CHK_MSG(psum_engine_field_interp(e, &c, 1, astray, 2, vals), PSUM_ERR_ARG, "point 1 lies off the grid: axis 0 coordinate 1.500000 outside [0.000000, 1.000000]; + PSUM_ERR_ARG in field about c");
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_field_interp(e, &c, -1, at_node, 1, vals), PSUM_ERR_ARG, "order: 0 to 4");
+    CHK_MSG(psum_engine_field_interp(e, &c, 5, at_node, 1, vals), PSUM_ERR_ARG, "order: 0 to 4");
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_field_interp(e, &c, 1, nullptr, 1, vals), PSUM_ERR_ARG, "a pointer argument that must not be null is: points or out");
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_field_interp(e, &c, 1, at_node, 1, nullptr), PSUM_ERR_ARG, "a pointer argument that must not be null is: points or out");
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_field_interp(e, nullptr, 1, at_node, 1, vals), PSUM_ERR_ARG, "a pointer argument that must not be null is: field");
+    forget(e);   // the words read next are this call's alone
+    CHK_MSG(psum_engine_field_interp(e, &gone, 1, at_node, 1, vals), E(NOT_FOUND, FIELD), "no such object in field about gone");
+    CHK(psum_engine_field_interp(e, &c, 1, at_node, 0, vals), PSUM_OK);     // nothing asked, nothing written
     CHK_MSG(psum_engine_field_copy(e, &on_h, &c), PSUM_ERR_ARG, "invalid argument in field about c; + PSUM_ERR_ARG in field about on_h");
     // ---------------- load_mas: what is refused, and the state that leaves ----------------
     ALL_OK(psum_engine_field_save_mas(e, &f, "test_api_field.mas"), psum_engine_species_save_mas(e, &s, "test_api_species.mas"));

@@ -406,12 +406,14 @@ namespace psum_runtime {
             if (!r) r = lookup(d.field, "field", &field);
             if (!r) r = judge_read(&field);
             if (r) return r;
+            if (d.kind != PSUM_DEPOSIT_CHARGE && d.kind != PSUM_DEPOSIT_COUNT) return fail_.report(PSUM_ERR_ARG, "kind: a PSUM_DEPOSIT_* value");
             return through_species_field(d.species, d.field, [&](auto dc, auto& grp, auto& f, failure& why) -> int {
                 constexpr int D = decltype(dc)::value;
-                particle_operation_dispatch::constants<typename Universe::template particle<D>> k;
-                const int need = push_constants(k, grp, d.species, 0.0, true, d.weight, why);
-                if (need) return need;
-                return particle_operation_dispatch::deposit_one<Universe, D>(mng_, d.species, grp, f, k, d.e_id);
+                using namespace particle_operation_dispatch;
+                constants<typename Universe::template particle<D>> k;
+                k.count_only = d.kind == PSUM_DEPOSIT_COUNT;
+                const bool have = k.count_only ? resolve_weight(k, grp, d.weight) : resolve_weight_charge(k, grp, d.weight);
+                return have ? deposit_one<Universe, D>(mng_, d.species, grp, f, k, d.e_id) : species_manager_.report(why, PSUM_ERR_ARG, d.species);
             });
         }
 
@@ -558,11 +560,17 @@ namespace psum_runtime {
         }
 
         int field_add(const psum_obj_field_desc* d, double v) { return judged(d, [&] { return field_operation_.add(fail_, d->name, v); }); }
-        // dst += src, dst = src
-        int field_add_field(const psum_obj_field_desc* dst, const psum_obj_field_desc* src) {
-            int r = judge(dst);
-            if (!r) r = judge(src);
-            return r ? r : field_operation_.add_from(fail_, dst->name, src->name);
+        // y = a * x + b * y on every node
+        int field_axpby(double a, const psum_obj_field_desc* x, double b, const psum_obj_field_desc* y) {
+            if (!x || !y) return null_argument("x or y");
+            int r = judge(y);
+            if (!r) r = judge(x);
+            return r ? r : field_operation_.axpby(fail_, a, x->name, b, y->name);
+        }
+        int field_interp(const psum_obj_field_desc* field, int order, const double* points, size_t count, double* out) {
+            if (!points || !out) return null_argument("points or out");
+            if (order < 0 || order > 4) return fail_.report(PSUM_ERR_ARG, "order: 0 to 4");
+            return judged(field, [&] { return field_operation_.interp(fail_, field->name, order, points, count, out); });
         }
 
         // batch append + deposit
