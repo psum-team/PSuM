@@ -153,6 +153,48 @@ void test_pairing_storage_growth() {
     }
 }
 
+struct record_ion_grid_pair : manual_electron_channel {
+    using background_species_tag=species_tags::Xenon_pos_1;
+    static void pair_collide(auto& pair,const auto&) {
+        get<velocity>(*pair.first).z()=get<position>(*pair.second).x();
+    }
+};
+
+void test_each_background_uses_its_own_grid() {
+    sycl::queue q;
+    ParticleGroup electrons(q),atoms(q),ions(q);
+    auto make_particle=[](double x,double vx) {
+        particle p{};
+        get<position>(p)=Eigen::Vector3d(x,0.5,0);
+        get<velocity>(p)=Eigen::Vector3d(vx,0,0);
+        get<random_seed>(p)=12345;
+        return p;
+    };
+    electrons.insert<false>(std::vector<particle>{make_particle(0.5,1),make_particle(2.5,1)});
+    atoms.insert<false>(std::vector<particle>{make_particle(0.25,0),make_particle(1.25,0),
+                                            make_particle(2.25,0)});
+    ions.insert<false>(std::vector<particle>{make_particle(1.25,0),make_particle(1.75,0)});
+    Field atom_density(q,field::grid2D({0.,0.},{3.,1.},{3,1}));
+    Field ion_density(q,field::grid2D({0.,0.},{3.,1.},{2,1}));
+    atom_density.setConstant(1);
+    ion_density.setConstant(1);
+
+    using Model=collision_model<record_grid_pair,record_ion_grid_pair>;
+    struct Binding { ParticleGroup* group; Field* density; };
+    species_contexts<Model,ParticleGroup,Field> species{
+        Binding{&electrons,nullptr},Binding{&atoms,&atom_density},Binding{&ions,&ion_density}};
+    collision_channel_contexts<Model,ParticleGroup,decltype(species)> channels(q,species);
+    context_composition ctx{species,channels};
+    execute_collision_model<Model>(ctx,1);
+
+    const auto result=electrons.get_content().to_host();
+    // The second electron's cell ID is 2 in the atom grid and 1 in the ion grid.
+    assert(get<velocity>(result[0]).y()==0.25 && get<velocity>(result[0]).z()==1.25);
+    assert(get<velocity>(result[1]).y()==2.25 && get<velocity>(result[1]).z()==1.75);
+    assert(channels.get<record_grid_pair>().buffer.size()==0);
+    assert(channels.get<record_ion_grid_pair>().buffer.size()==0);
+}
+
 struct uncorrected_pair_cross_section : manual_electron_channel {
     static double pair_collision_cross_section(const auto&,const auto&) { return 1e-100; }
 };
@@ -648,6 +690,7 @@ int main() {
     test_rejected_match_stops_channels<true>();
     test_request_cell_snapshot();
     test_pairing_storage_growth();
+    test_each_background_uses_its_own_grid();
     test_request_reservation();
     test_particle_counts_after_mcc();
     test_explicit_request_probabilities();

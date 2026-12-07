@@ -11,7 +11,7 @@ Run `make all` from this directory to execute all eleven regressions, or select 
 | 库仑碰撞 | test_coulomb_relaxation | 双电子与 Spitzer 电子–离子解析温度弛豫 |
 | [MCC / DPMCC](mcc_dpmcc/) | test6 | 物种上下文、删除权限与反应端点 |
 | MCC / DPMCC | test_dpmcc_stages | 阶段顺序、端点互斥、产物容量与回填 |
-| MCC / DPMCC | test_dpmcc_requests | 请求生成、概率、存储与配对 |
+| MCC / DPMCC | test_dpmcc_requests | 请求生成、概率、存储与配对，含不同背景网格的独立配对 |
 | MCC / DPMCC | test_reaction_network | 竞争反应、通道拆分与产物反馈 |
 | MCC / DPMCC | test7 | 氮气碰撞守恒 |
 | MCC / DPMCC | test10 | 轴对称网格投影与球面反射 |
@@ -25,7 +25,7 @@ Run `make all` from this directory to execute all eleven regressions, or select 
 | Coulomb collisions | test_coulomb_relaxation | Two-electron-population and Spitzer electron–ion temperature relaxation against theory |
 | [MCC / DPMCC](mcc_dpmcc/) | test6 | Species contexts, erasure permissions and reacting endpoints |
 | MCC / DPMCC | test_dpmcc_stages | Stage order, exclusive endpoints, product capacity and insertion |
-| MCC / DPMCC | test_dpmcc_requests | Request generation, probabilities, storage and pairing |
+| MCC / DPMCC | test_dpmcc_requests | Request generation, probabilities, storage and pairing on independent background grids |
 | MCC / DPMCC | test_reaction_network | Competing reactions, channel splitting and subsequent reactions of products |
 | MCC / DPMCC | test7 | Conservation in nitrogen collisions |
 | MCC / DPMCC | test10 | Axisymmetric grid projection and reflection from a sphere |

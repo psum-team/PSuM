@@ -505,6 +505,9 @@ The execution flow is:
 ```
 
 Each DPMCC background species owns one pairing engine in its species context, shared by its two segments.
+The background's density field defines its pairing grid. Requests from one incident
+particle can therefore carry different cell IDs for different backgrounds. Each
+background batch uses its own engine and partition data.
 Each channel keeps its request buffer. A segment numbers its original requests consecutively
 and supports fewer than 2^32 requests. A device scan computes the inclusive ends of the
 cell partitions. Each partition stores only 32-bit request indices. Scatter decrements the
