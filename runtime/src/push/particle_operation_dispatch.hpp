@@ -69,53 +69,113 @@ namespace particle_operation_dispatch {
 
     template <typename Particle>
     struct constants {
+        static constexpr bool own_charge = Particle::template contains<pt::charge>();
+        static constexpr bool own_weight = Particle::template contains<pt::weight>();
+        static constexpr bool own_mass = Particle::template contains<pt::mass>();
+
+        double charge = 0.0;               // macro-particle charge
+        bool charge_per_particle = false;  // read the charge off each particle
+        double weight = 0.0;               // macro-particle weight
+        bool weight_per_particle = false;  // read the weight off each particle
+        double mass = 0.0;                 // macro-particle mass
+        bool mass_per_particle = false;    // read the mass off each particle
+
+        bool q_m_given = false;     // true if q/m can be given without dividing the two
         double q_m = 0.0;                    // charge-to-mass ratio
+        bool weight_charge_given = false;  // true if weight*charge can be given without multiplying the two
         double weight_charge = 0.0;          // macro-particle weight x charge
-        bool q_m_per_particle = false;       // read q/m off each particle
-        bool weight_charge_per_particle = false;
 
-        static constexpr bool own_q_m = Particle::template contains<pt::charge>()
-                                    && Particle::template contains<pt::mass>();
-        static constexpr bool own_weight_charge = Particle::template contains<pt::charge>()
-                                                  && Particle::template contains<pt::weight>();
+        bool count_only = false;           // a deposit lays the weight alone, not weight x charge
 
-        template <typename P>
-        double q_m_of(const P& p) const {
-            if constexpr (own_q_m) {
-                if (q_m_per_particle)
-                    return psum::tag::get<pt::charge>(p) / psum::tag::get<pt::mass>(p);
+        double charge_of(const Particle& p) const {
+            if constexpr (own_charge) {
+                if (charge_per_particle)
+                    return psum::tag::get<pt::charge>(p);
             }
-            return q_m;
+            return charge;
         }
-        template <typename P>
-        double weight_charge_of(const P& p) const {
-            if constexpr (own_weight_charge) {
-                if (weight_charge_per_particle)
-                    return psum::tag::get<pt::weight>(p) * psum::tag::get<pt::charge>(p);
+        double weight_of(const Particle& p) const {
+            if constexpr (own_weight) {
+                if (weight_per_particle)
+                    return psum::tag::get<pt::weight>(p);
             }
-            return weight_charge;
+            return weight;
+        }
+        double mass_of(const Particle& p) const {
+            if constexpr (own_mass) {
+                if (mass_per_particle)
+                    return psum::tag::get<pt::mass>(p);
+            }
+            return mass;
+        }
+
+        double q_m_of(const Particle& p) const {
+            if (q_m_given) return q_m;
+            else return charge_of(p) / mass_of(p);
+        }
+        double weight_charge_of(const Particle& p) const {
+            if (weight_charge_given) return weight_charge;
+            else return weight_of(p) * charge_of(p);
+        }
+        double deposit_of(const Particle& p) const {
+            return count_only ? weight_of(p) : weight_charge_of(p);
         }
     };
-
-    // the strategy for q/m, and for weight x charge; false if there is no suitable strategy
     template <typename Particle>
-    bool resolve_q_m(constants<Particle>& k, const auto& species, double given) {
-        k.q_m_per_particle = false;
-        if (!std::isnan(given)) k.q_m = given;
-        else if (species.global_charge && species.global_mass && *species.global_mass != 0.0)
-            k.q_m = *species.global_charge / *species.global_mass;
-        else if constexpr (constants<Particle>::own_q_m) k.q_m_per_particle = true;
+    bool resolve_charge(constants<Particle>& k, const auto& species, double given) {
+        k.charge_per_particle = false;
+        if (!std::isnan(given)) k.charge = given;
+        else if (species.global_charge) k.charge = *species.global_charge;
+        else if constexpr (constants<Particle>::own_charge) k.charge_per_particle = true;
         else return false;
         return true;
     }
     template <typename Particle>
-    bool resolve_weight_charge(constants<Particle>& k, const auto& species, double given) {
-        k.weight_charge_per_particle = false;
-        if (!std::isnan(given)) k.weight_charge = given;
-        else if (species.global_charge && species.global_weight)
-            k.weight_charge = *species.global_charge * *species.global_weight;
-        else if constexpr (constants<Particle>::own_weight_charge) k.weight_charge_per_particle = true;
+    bool resolve_weight(constants<Particle>& k, const auto& species, double given) {
+        k.weight_per_particle = false;
+        if (!std::isnan(given)) k.weight = given;
+        else if (species.global_weight) k.weight = *species.global_weight;
+        else if constexpr (constants<Particle>::own_weight) k.weight_per_particle = true;
         else return false;
+        return true;
+    }
+    template <typename Particle>
+    bool resolve_mass(constants<Particle>& k, const auto& species, double given) {
+        k.mass_per_particle = false;
+        if (!std::isnan(given)) k.mass = given;
+        else if (species.global_mass) k.mass = *species.global_mass;
+        else if constexpr (constants<Particle>::own_mass) k.mass_per_particle = true;
+        else return false;
+        return true;
+    }
+    // the strategy for q/m, and for weight x charge; false if there is no suitable strategy
+    template <typename Particle>
+    bool resolve_q_m(constants<Particle>& k, const auto& species, double given) {
+        k.q_m_given = false;
+        if (!std::isnan(given)) {
+            k.q_m = given;
+            k.q_m_given = true;
+        } else if (species.global_charge && species.global_mass && *species.global_mass != 0.0) {
+            k.q_m = *species.global_charge / *species.global_mass;
+            k.q_m_given = true;
+        } else {
+            if (species.global_mass && *species.global_mass == 0.0) return false;   // a mass of nought divides nothing
+            return resolve_charge(k, species, NAN) && resolve_mass(k, species, NAN);
+        }
+        return true;
+    }
+    template <typename Particle>
+    bool resolve_weight_charge(constants<Particle>& k, const auto& species, double given) {
+        k.weight_charge_given = false;
+        if (!std::isnan(given)) {
+            k.weight_charge = given;
+            k.weight_charge_given = true;
+        } else if (species.global_charge && species.global_weight) {
+            k.weight_charge = *species.global_charge * *species.global_weight;
+            k.weight_charge_given = true;
+        } else {
+            return resolve_charge(k, species, NAN) && resolve_weight(k, species, NAN);
+        }
         return true;
     }
 
@@ -451,7 +511,7 @@ namespace particle_operation_dispatch {
                 return [=](part_t& p) {                                                      \
                     if (deposit_allowed<typename Group::validator, i, Universe, Dim, DField::Dimension, true>(p, bnd, nullptr)) \
                         particle_operation::deposit<e_strategy_at<i, Universe::e_order>>(                 \
-                            p, acc, k.weight_charge_of(p));                                         \
+                            p, acc, k.deposit_of(p));                                         \
                 };                                                                          \
             });                                                                             \
             return PSUM_OK;                                                                       \
