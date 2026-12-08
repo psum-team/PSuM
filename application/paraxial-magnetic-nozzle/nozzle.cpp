@@ -18,8 +18,8 @@ struct origin : property::species_id {
 };
 
 using Particle =
-    tagged_struct<tag_bind<property::position, Eigen::Vector<double, 1>>,
-                  tag_bind<property::velocity, Eigen::Vector2d>, // v_parallel, v_perp squared
+    tagged_struct<tag_bind<property::position, Eigen::Vector<float, 1>>,
+                  tag_bind<property::velocity, Eigen::Vector2f>, // v_parallel, v_perp squared
                   tag_bind<property::random_seed, uint32_t>, tag_bind<origin, int>>;
 using ParticleGroup = particle_group<Particle, pos_x_nan_is_invalid>;
 using Coulomb =
@@ -170,8 +170,9 @@ void push_particles(ParticleGroup& electrons_group, ParticleGroup& ions_group, c
         double charge_over_mass = s ? e / mi : -e / me;
         g.for_each([&](sycl::handler&) {
             return [=](Particle& p) {
-                auto& x = get<property::position>(p).x();
-                auto& v = get<property::velocity>(p);
+                // Advance in double; round only when storing the particle state.
+                double x = get<property::position>(p).x();
+                Eigen::Vector2d v = get<property::velocity>(p).cast<double>();
                 double z = (x - xl) / dx;
                 int j = sycl::min(n - 1, int(z));
                 double f = z - j;
@@ -198,9 +199,20 @@ void push_particles(ParticleGroup& electrons_group, ParticleGroup& ions_group, c
                 }
                 if (x < xl) {
                     ParticleGroup::validator::make_invalid(p);
-                } else if (x < xl + dx) {
+                    return;
+                }
+                if (x < xl + dx) {
                     atomic_value(counters_ptr[1]).fetch_add(s ? 1 : -1);
                 }
+                float stored_x = static_cast<float>(x);
+                // Keep even a rounded boundary coordinate inside the half-open domain.
+                if (stored_x >= xr) {
+                    stored_x = sycl::nextafter(stored_x, static_cast<float>(xl));
+                } else if (stored_x < xl) {
+                    stored_x = sycl::nextafter(stored_x, static_cast<float>(xr));
+                }
+                get<property::position>(p).x() = stored_x;
+                get<property::velocity>(p) = v.cast<float>();
             };
         });
     }
@@ -331,6 +343,7 @@ int run(int argc, char** argv) {
     // The cache-line padding (ATOM_PAD) keeps atomic contention off shared
     // lines at large particle counts.
     DeviceBuffer<double> charge_dev((n + 1) * ATOM_PAD, q), moment_dev(12 * n * ATOM_PAD, q);
+    q.memset(moment_dev.v, 0, 12 * n * ATOM_PAD * sizeof(double)).wait();
     std::vector<double> node_charge_padded((n + 1) * ATOM_PAD), node_charge(n + 1),
         moment_padded(12 * n * ATOM_PAD), moment_compact(12 * n);
     // Persistent staging for the per-step births: reuse instead of allocating
@@ -409,8 +422,8 @@ int run(int argc, char** argv) {
                     double az = 2 * M_PI * r();
                     seed = r.get_engine()();
                     const auto v = get<property::velocity>(p);
-                    return {v.x(), sycl::sqrt(v.y()) * sycl::cos(az),
-                            sycl::sqrt(v.y()) * sycl::sin(az)};
+                    const double v_perp = sycl::sqrt(static_cast<double>(v.y()));
+                    return {v.x(), v_perp * sycl::cos(az), v_perp * sycl::sin(az)};
                 },
                 [](Particle& p, const Eigen::Vector3d& v) {
                     get<property::velocity>(p) << v.x(), v.y() * v.y() + v.z() * v.z();
