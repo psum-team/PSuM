@@ -5,6 +5,7 @@ import numpy as np
 
 from . import capi as C
 from ._common import _NOT_GIVEN, _Object, _b, _batch, _byref, _doubles, _ref
+from .enums import DepositKind
 from .particle_export import ParticleExport
 
 
@@ -74,14 +75,17 @@ class Species(_Object):
                      _NOT_GIVEN if weight is None else weight, _byref(accepted))
         return accepted.value
 
-    def deposit(self, into, *, kind, weight=None):
-        """Deposit the charge of every particle onto a field, with no push. kind and into as in
-        push. weight is what each particle deposits, in place of its own weight times its
-        charge -- not a factor on them: electrons of weight 3 deposit -3 each without it, -1
-        with weight=-1, +1 with weight=1. The deposit reads the particles only: one outside
+    def deposit(self, into, *, kind, weight=None, laying=DepositKind.Charge):
+        """Deposit what every particle carries onto a field, with no push. kind and into as in
+        push. laying: DepositKind.Charge, the weight times the charge of each -- what to_density
+        makes a charge density of; or DepositKind.Count, the weight alone -- the number of
+        macro-particles a node stands for. weight is what each particle lays in place of either,
+        not a factor on them: electrons of weight 3 lay -3 each without it, -1 with weight=-1,
+        +1 with weight=1, whatever laying. The deposit reads the particles only: one outside
         the field's grid lays nothing, and stays as it is."""
         d = C.psum_opt_deposit_desc()
         d.species, d.field, d.e_id, d.weight = _b(self.name), self._name_of(into), kind.value, _NOT_GIVEN if weight is None else weight
+        d.kind = laying.value
         self.sim.call(C.psum_engine_deposit, _byref(d))
         return self
 

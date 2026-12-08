@@ -41,6 +41,7 @@ PSUM_ERR_OVERFLOW = -6                       # capacity exceeded
 PSUM_ERR_IO = -7                             # .mas save/load failure
 PSUM_ERR_CONFLICT_TYPE = -8                  # same name, other TYPE invariants
 PSUM_ERR_CONFLICT_VALUE = -9                 # same name and TYPE invariants, other VALUE invariants
+PSUM_ERR_EXCEPTION = -10                     # an exception of another kind got out of the library
 PSUM_ERROR_MESSAGE_MAX = 1024                # how much room psum_error.message has
 
 # desc/scalar_desc.hpp
@@ -62,6 +63,7 @@ PSUM_MATERIAL_COUNT, PSUM_MATERIAL_TRANSPARENT_COUNT = 3, 4
 PSUM_MATERIAL_RECORD, PSUM_MATERIAL_TRANSPARENT_RECORD, PSUM_N_MATERIAL = 5, 6, 7
 PSUM_POPULATION_ELECTRON, PSUM_POPULATION_ION, PSUM_POPULATION_ATOM, PSUM_N_POPULATION = range(4)   # what a species is for the material set
 PSUM_DIFFUSE_KEEP_SPEED, PSUM_DIFFUSE_WALL_TEMPERATURE = 0, 1   # how an atom leaves a wall
+PSUM_DEPOSIT_CHARGE, PSUM_DEPOSIT_COUNT = 0, 1   # what a standalone deposit lays for a particle: its weight x charge, or its weight alone
 # the universe of a build, as the header defaults it; the build's own values are psum_engine_universe_info's
 PSUM_E_ORDER, PSUM_B_ORDER, PSUM_DIM_MASK, PSUM_AUTO_WRAP = 1, 1, 8, 0
 PSUM_ENABLE_FLOAT_FIELDS, PSUM_BIND_MASS, PSUM_BIND_CHARGE = 0, 0, 0
@@ -72,7 +74,8 @@ PSUM_BIND_WEIGHT, PSUM_BIND_SEED = 0, 0
 _CODE_NAMES = {PSUM_OK: "PSUM_OK", PSUM_ERR_ARG: "PSUM_ERR_ARG", PSUM_ERR_NOT_FOUND: "PSUM_ERR_NOT_FOUND",
                PSUM_ERR_EXISTS: "PSUM_ERR_EXISTS", PSUM_ERR_UNSUPPORTED: "PSUM_ERR_UNSUPPORTED",
                PSUM_ERR_BACKEND: "PSUM_ERR_BACKEND", PSUM_ERR_OVERFLOW: "PSUM_ERR_OVERFLOW", PSUM_ERR_IO: "PSUM_ERR_IO",
-               PSUM_ERR_CONFLICT_TYPE: "PSUM_ERR_CONFLICT_TYPE", PSUM_ERR_CONFLICT_VALUE: "PSUM_ERR_CONFLICT_VALUE"}
+               PSUM_ERR_CONFLICT_TYPE: "PSUM_ERR_CONFLICT_TYPE", PSUM_ERR_CONFLICT_VALUE: "PSUM_ERR_CONFLICT_VALUE",
+               PSUM_ERR_EXCEPTION: "PSUM_ERR_EXCEPTION"}
 
 
 def psum_status_name(status):
@@ -99,7 +102,7 @@ class psum_obj_grid_desc(c.Structure):      # desc/grid_desc.hpp
                 ("dim", c.c_int),           # 1..3
                 ("lower", c.c_double * 3),  # dim doubles
                 ("upper", c.c_double * 3),  # dim doubles
-                ("node_count", c.c_int * 3)]  # CELLS per axis
+                ("cell_count", c.c_int * 3)]  # CELLS per axis
 
 
 class psum_obj_field_desc(c.Structure):     # desc/field_desc.hpp
@@ -181,7 +184,8 @@ class psum_opt_drift_desc(c.Structure):     # free flight (x += v dt); deposit (
 class psum_opt_deposit_desc(c.Structure):   # standalone deposit of a whole species onto a scalar field
     _fields_ = [("species", c.c_char_p), ("field", c.c_char_p),   # a device field, by name
                 ("e_id", c.c_int),
-                ("weight", c.c_double)]     # weight x charge per particle; NaN: see the particle constants
+                ("weight", c.c_double),    # what one particle lays; NaN: by kind, off the species' own
+                ("kind", c.c_int)]          # PSUM_DEPOSIT_CHARGE or PSUM_DEPOSIT_COUNT: the weight x charge, or the weight alone
 
 
 class psum_particles_export(c.Structure):   # read-back arrays; NULL: the shape only, or a property the universe does not carry
@@ -276,8 +280,8 @@ STRUCTURES = (psum_obj_scalar_desc, psum_scalar_value, psum_obj_grid_desc, psum_
               psum_material_collected)
 
 CONSTANTS = (              "PSUM_OK", "PSUM_ERR_ARG", "PSUM_ERR_NOT_FOUND", "PSUM_ERR_EXISTS", "PSUM_ERR_UNSUPPORTED",
-              "PSUM_ERR_BACKEND", "PSUM_ERR_OVERFLOW", "PSUM_ERR_IO", "PSUM_ERR_CONFLICT_TYPE",
-              "PSUM_ERR_CONFLICT_VALUE", "PSUM_ERROR_MESSAGE_MAX", "PSUM_SCALAR_DOUBLE", "PSUM_SCALAR_FLOAT",
+               "PSUM_ERR_BACKEND", "PSUM_ERR_OVERFLOW", "PSUM_ERR_IO", "PSUM_ERR_CONFLICT_TYPE",
+               "PSUM_ERR_CONFLICT_VALUE", "PSUM_ERR_EXCEPTION", "PSUM_ERROR_MESSAGE_MAX", "PSUM_SCALAR_DOUBLE", "PSUM_SCALAR_FLOAT",
               "PSUM_SCALAR_INT", "PSUM_SCALAR_INT64", "PSUM_SCALAR_UINT64", "PSUM_SCALAR_UINT32",
               "PSUM_SCALAR_INT16", "PSUM_SCALAR_UINT16", "PSUM_SCALAR_INT8", "PSUM_SCALAR_UINT8", "PSUM_SCALAR_BOOL",
               "PSUM_SCALAR_CHAR", "PSUM_E_GRADIENT_CARTESIAN", "PSUM_E_GRADIENT_AXISYM", "PSUM_E_DIRECT_CARTESIAN",
@@ -291,7 +295,8 @@ CONSTANTS = (              "PSUM_OK", "PSUM_ERR_ARG", "PSUM_ERR_NOT_FOUND", "PSU
               "PSUM_MATERIAL_CONDUCTOR", "PSUM_MATERIAL_DIELECTRIC", "PSUM_MATERIAL_DOWNSTREAM", "PSUM_MATERIAL_COUNT",
               "PSUM_MATERIAL_TRANSPARENT_COUNT", "PSUM_MATERIAL_RECORD", "PSUM_MATERIAL_TRANSPARENT_RECORD", "PSUM_N_MATERIAL",
               "PSUM_POPULATION_ELECTRON", "PSUM_POPULATION_ION",
-              "PSUM_POPULATION_ATOM", "PSUM_N_POPULATION", "PSUM_DIFFUSE_KEEP_SPEED", "PSUM_DIFFUSE_WALL_TEMPERATURE")
+               "PSUM_POPULATION_ATOM", "PSUM_N_POPULATION", "PSUM_DIFFUSE_KEEP_SPEED", "PSUM_DIFFUSE_WALL_TEMPERATURE",
+               "PSUM_DEPOSIT_CHARGE", "PSUM_DEPOSIT_COUNT")
 
 # ---- the ports: name -> (what it returns, what it takes) -----------------------------
 _E, _i, _d, _n, _s = psum_engine_t, c.c_int, c.c_double, c.c_size_t, text
@@ -319,9 +324,10 @@ SIGNATURES = {
     "psum_engine_field_fill": (_i, (_E, _F, _d)),
     "psum_engine_field_set_zero": (_i, (_E, _F)),
     "psum_engine_field_add": (_i, (_E, _F, _d)),
-    "psum_engine_field_add_field": (_i, (_E, _F, _F)),
+    "psum_engine_field_axpby": (_i, (_E, _d, _F, _d, _F)),   # y = a * x + b * y node by node: a, x, b, y
     "psum_engine_field_copy": (_i, (_E, _F, _F)),
     "psum_engine_field_get_node": (_i, (_E, _F, _pi, _pd)),
+    "psum_engine_field_interp": (_i, (_E, _F, _i, _pd, _n, _pd)),   # the values at points: the order, the points (count x dim), count, out (count x quantity_size)
     "psum_engine_field_shape": (_i, (_E, _F, P(psum_field_shape))),
     "psum_engine_deposit_to_density": (_i, (_E, _F, _i, _i, _d)),   # the geometry, the boundary measure, the scale
     "psum_engine_field_save_mas": (_i, (_E, _F, _s)),

@@ -139,7 +139,7 @@ class Engine:
         d = C.psum_obj_grid_desc()
         d.name, d.dim = _b(name), dim
         d.lower[:], d.upper[:] = lower.tolist() + [0.0] * (3 - dim), upper.tolist() + [0.0] * (3 - dim)
-        d.node_count[:] = [int(n) for n in cells] + [0] * (3 - dim)
+        d.cell_count[:] = [int(n) for n in cells] + [0] * (3 - dim)
         status = self._create(C.psum_engine_grid_create, d)
         return self._grid(d, status)
 
@@ -265,7 +265,16 @@ class Engine:
         {"west": BC.Dirichlet, "east": (BC.Dirichlet, 1.0)} -- the value can change after, with
         set_edge. Then the setup, as Poisson takes it: the backend, the permittivity outside the
         bodies, the conductors -- Conductor, a body held at a potential -- and the dielectrics,
-        Dielectric, a body of a permittivity; each carries its own body, an STL put in space."""
+        Dielectric, a body of a permittivity; each carries its own body, an STL put in space.
+
+        backend is the solver's: None for the runtime's own choice, or a name -- native,
+        sycl_multigrid_gpu, sycl_multigrid32f_gpu, eigen_multigrid_cpu, cuda_sparselu_gpu. options is
+        the backend's own, a string of a keyword and its value, a space between: for the multigrid
+        backends "I nx J ny K nz depth d max_cycles n pre_relax a post_relax b" -- I, J, K the grid's
+        node counts, which the multigrid backends want and, wrongly told, die on; depth the levels
+        down to the coarsest, fewer than the default when the coarsest would be too small; max_cycles,
+        pre_relax and post_relax as their names say. For a 3d grid with bodies, depth is best at the
+        least that keeps the coarsest level under 8192 nodes."""
         if not isinstance(edges, dict):
             raise TypeError("edges is a dict of face name to what the face does, e.g. {'west': BC.Dirichlet, ...}")
         wanted = EDGES[grid.dim]
@@ -352,7 +361,7 @@ class Engine:
 
     def _grid(self, d, status):
         name = d.name.decode()
-        return Grid(self, d, status, {"dim": d.dim, "lower": np.array(d.lower), "upper": np.array(d.upper), "node_count": np.array(d.node_count)},
+        return Grid(self, d, status, {"dim": d.dim, "lower": np.array(d.lower), "upper": np.array(d.upper), "cell_count": np.array(d.cell_count)},
                     f"grid '{name}': dim={d.dim}")
 
     def _field(self, d, grid, status):

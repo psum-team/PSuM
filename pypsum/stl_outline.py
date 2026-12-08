@@ -60,9 +60,31 @@ def section(triangles, axis, at):
 
 
 def projected_edges(triangles, kept):
-    """Every edge of every triangle, seen along the other axis: the segments' two ends, an array of (m, 2, 2)."""
-    edges = triangles[:, [[0, 1], [1, 2], [2, 0]]][..., list(kept)]     # (n, 3 edges, two ends, the two coordinates kept)
-    return np.ascontiguousarray(edges.reshape(-1, 2, 2))
+    """The mesh seen along the other axis: its outline, as segments' two ends, an array of (m, 2, 2). An edge
+    is drawn where the surface turns from the viewer to away, or away to the viewer -- the two triangles on it
+    projected with signs unlike, or one of them edge-on -- and where it has one triangle only, the mesh being
+    open there. The edges inside a flat stretch, a diagonal across a face, are not drawn."""
+    flat = triangles[:, :, list(kept)]                               # the mesh in the picture's two axes
+    _, first, ids = np.unique(np.round(triangles.reshape(-1, 3), 9), axis=0, return_index=True, return_inverse=True)
+    corners, ids = flat.reshape(-1, 2)[first], ids.reshape(-1, 3)   # a vertex's place in the picture, and its number
+    runs = ids[:, [[0, 1], [1, 2], [2, 0]]]                         # (a triangle, an edge, its ends as numbers)
+    a, b, c = flat[:, 0], flat[:, 1], flat[:, 2]
+    facing = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])   # a projected triangle's doubled area, signed
+    facing = np.where(np.abs(facing) < 1e-14 * (1.0 + np.abs(flat).sum(axis=(1, 2))), 0.0, facing)
+    low, high = runs.min(axis=2).ravel(), runs.max(axis=2).ravel()
+    _, which, sharing = np.unique(low.astype(np.int64) * (int(ids.max()) + 1) + high, return_inverse=True, return_counts=True)
+    drawn = sharing == 1                                             # the mesh's open rim
+    order = np.argsort(which, kind="stable")
+    twice = np.nonzero(sharing == 2)[0]
+    if len(twice):
+        at = np.searchsorted(which[order], twice)
+        first, second = order[at], order[np.searchsorted(which[order], twice, "right") - 1]
+        drawn[twice] = facing[first // 3] * facing[second // 3] <= 0.0   # unlike signs, or one of them edge-on
+    slots = np.nonzero(drawn[which])[0]                              # the edges' slots -- an edge has two
+    _, one = np.unique(which[slots], return_index=True)
+    ends = corners[runs.reshape(-1, 2)[slots[one]]]                   # an edge once
+    ends = ends[np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1) > 0.0]   # an edge seen end-on is no line
+    return np.ascontiguousarray(ends)
 
 
 def outline(axes, bodies, *, plane=(2, 0.0), axes_kept=(0, 1), mode="section", color="black", linewidth=1.5, alpha=1.0, linestyle="solid"):
@@ -74,8 +96,8 @@ def outline(axes, bodies, *, plane=(2, 0.0), axes_kept=(0, 1), mode="section", c
 
     mode "section": the lines where each surface meets a plane -- plane is the axis the plane lies across, and where
     on it. For a picture of a two-dimensional field the plane is z = 0, where the particles are; for a slice of a
-    three-dimensional one, the slice's own plane. mode "projection": every edge of each surface seen along an axis,
-    for a picture of a mean along it.
+    three-dimensional one, the slice's own plane. mode "projection": the outline of each surface seen along an
+    axis -- where it turns from the viewer to away --, for a picture of a mean along it.
     axes_kept: the picture's two axes, (across, up)."""
     from matplotlib.collections import LineCollection
     if mode not in ("section", "projection"):

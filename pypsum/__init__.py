@@ -29,9 +29,10 @@ _builds = {
 _layer = {"Engine": "engine", "Grid": "grid", "Field": "field", "Species": "species", "ParticleVector": "particle_vector", "Conductor": "conductor", "Dielectric": "dielectric", "Body": "body", "Material": "material", "MaterialCollected": "material_collected",
           "Scalar": "scalar", "Poisson": "poisson", "PsumError": "errors", "ParticleExport": "particle_export",
           "BC": "enums", "Geometry": "enums", "Boundary": "enums", "Kind": "enums", "BKind": "enums", "Solver": "enums",
-          "Mapping": "enums", "MaterialKind": "enums", "Population": "enums", "Diffuse": "enums",
+          "Mapping": "enums", "MaterialKind": "enums", "Population": "enums", "Diffuse": "enums", "DepositKind": "enums",
           "EDGES": "enums",      # the faces of a grid by name, what a Poisson's edges are given by
-          "outline": "stl_outline"}   # STL surfaces drawn on Axes of matplotlib's: where they meet a plane
+          "outline": "stl_outline",   # STL surfaces drawn on Axes of matplotlib's: where they meet a plane
+          "maxwellian": "random", "inside": "random", "on_surface": "random", "BOLTZMANN": "random"}   # random draws for a run
 
 _loaded = {}
 

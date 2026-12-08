@@ -78,6 +78,12 @@ class Diffuse(_Enum):
     WallTemperature = C.PSUM_DIFFUSE_WALL_TEMPERATURE
 
 
+class DepositKind(_Enum):
+    """What a standalone deposit lays for a particle: its weight times its charge, or its weight alone."""
+    Charge = C.PSUM_DEPOSIT_CHARGE
+    Count = C.PSUM_DEPOSIT_COUNT
+
+
 # the faces of a grid, by name, in the order the runtime numbers them
 EDGES = {1: ("left", "right"),
          2: ("north", "south", "east", "west"),

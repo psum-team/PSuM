@@ -19,4 +19,4 @@ class Grid(_Object):
     @property
     def cells(self):
         """The cells on each axis; a field on this grid has one more node on each."""
-        return self.invariants()["node_count"][:self.dim]
+        return self.invariants()["cell_count"][:self.dim]

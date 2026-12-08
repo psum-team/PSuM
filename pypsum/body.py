@@ -5,8 +5,26 @@ import struct
 import numpy as np
 
 
+_read = {}                    # an STL read once, by its file's name, size and time of change: read again when it changes
+
+
 def stl_triangles(path):
-    """An STL's triangles, ascii or binary: an array of (n, 3, 3), a triangle's three points each."""
+    """An STL's triangles, ascii or binary: an array of (n, 3, 3), a triangle's three points each. Kept from
+    call to call while the file stands as it is, and handed out read-only: copy it to change it."""
+    import os
+    stat = os.stat(path)
+    key = (os.path.abspath(path), stat.st_size, stat.st_mtime_ns)
+    if key in _read:
+        return _read[key]
+    triangles = _stl_triangles(path)
+    triangles.flags.writeable = False
+    if len(_read) >= 16:
+        _read.clear()
+    _read[key] = triangles
+    return triangles
+
+
+def _stl_triangles(path):
     raw = open(path, "rb").read()
     if raw[:5].lower() == b"solid" and b"facet" in raw[:2048]:
         vertices = np.array([[float(x) for x in m] for m in re.findall(rb"vertex\s+(\S+)\s+(\S+)\s+(\S+)", raw)])
