@@ -6,7 +6,7 @@
 
 | Workflow | File | Track | Trigger | Content | Depends on |
 |---|---|---|---|---|---|
-| ci | workflows/ci.yml | Fast functional gate | push(main) / PR | env discover → build.sh → runCheck (TIMEOUT=20, RUNCHECK_STRICT=1, RUNCHECK_SKIP_FILE=test/rcheck_skip_targets.list), plus a separate MPI multi-process job (2/3/4 ranks via test/mpi/run_mpi_tests.sh) | no_gpu container image |
+| ci | workflows/ci.yml | Fast functional gate | Push to `main` or `DPMCC建设分支`, or pull request | env discover → build.sh → runCheck (TIMEOUT=20, RUNCHECK_STRICT=1, RUNCHECK_SKIP_FILE=test/rcheck_skip_targets.list), plus Python interop and MPI multi-process jobs | no_gpu container image |
 
 The container image is built from `docker_install/dockerfile_no_gpu` and
 published as `ghcr.io/psum-team/psum_env:no_gpu`.

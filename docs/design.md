@@ -412,21 +412,41 @@ PSuM 的碰撞模块分为两类：
 
 二者都围绕“用户提供碰撞模型，框架负责并行遍历、上下文访问和新粒子缓冲”这一思路设计。
 
-#### mcc_model 与上下文
+#### collision_model 与上下文
 
-`mcc_model<SubModels...>` 本身主要是类型容器。
-每个 `mcc_submodel_for_incident<IncidentTag, CollisionSet>` 表示一种入射粒子物种及其可能发生的碰撞集合。
+`collision_model<CollisionTypes...>` 直接列出唯一的碰撞类型。每个类型声明
+`incident_species_tag` 和 `background_species_tag`，框架据此分组并选择执行器。
 
-`mcc_species_context<ParticleContainer, Field>` 绑定一个粒子容器和一个密度场：
+| 继承的标记 | 通道类型 | 回调 |
+| --- | --- | --- |
+| 无 | 普通 MCC | `collide` |
+| `reaction_collision_tag` | 反应 MCC | `collide` |
+| `deferred_pairing_collision_tag` | 普通 DPMCC | `request_probability`, `pair_collision_cross_section` 和 `pair_collide` |
+| 两者 | 反应 DPMCC | `request_probability`, `pair_collision_cross_section` 和 `pair_collide` |
 
-- `group_ref_getter` 返回真实粒子组。
-- `field_acc_getter` 在提交核函数时生成密度场访问器。
-- `buffer` 暂存碰撞产生的新粒子。
+反应通道必须用 `std::tuple` 声明 `consumed_species_tags` 和 `product_species_tags`。
+MCC 只能消耗入射物种，DPMCC 可以消耗配对端点的物种。产物也可以是独立的物种。
+没有消耗物或产物时，对应项写成 `std::tuple<>`。
 
-多个物种上下文通过 `mcc_module_context<tag_bind<Tag, Context>...>` 组合在一起。
-它沿用 PSuM 的 tag 系统，使核函数内可以通过 `ctx_acc.get<SpeciesTag>()` 访问指定物种的密度场和新粒子缓冲区。
+碰撞上下文在 `src/particle_collision/context/` 下按职责组织：
 
-运行时，`execute_mcc_model<Model>(ctx, dt)` 会展开 submodel，对每个入射物种调用 `execute_single_collision`。
+- `species_context` 统一绑定粒子组和所需密度场。入射和背景可以使用同一份绑定，配对视图读取粒子组的当前首地址和槽位范围。
+- `species_contexts<Model, PG, Field>` 在构造时接收按 `Model::species_tuple` 排列的绑定，并用第一个粒子组的队列校验其余粒子组。在任一通道充当背景的物种需要绑定密度场，其余物种只需绑定粒子组。模型声明的产物物种会分配插入缓冲。每个用作 DPMCC 背景的物种还持有一个共享配对引擎。
+- `collision_channel_context` 持有单条延迟通道的请求缓冲。由 `collision_channel_contexts` 按碰撞通道类型管理。
+- `tagged_context` 把资源绑定到标签。`context_composition` 组合这些上下文，核函数通过 `ctx_acc.get<Tag>()` 获取对应资源。
+
+框架选中具体反应通道后，按该通道的标签开放增删接口。
+`ctx.template insert_particle<ProductTag>(p)` 将产物加入该物种的缓冲区。
+MCC 反应调用 `ctx.template erase_particle<IncidentTag>()` 删除当前粒子。
+DPMCC 反应调用 `ctx.template erase_particle<IncidentTag>(pair.first)` 或 `ctx.template erase_particle<BackgroundTag>(pair.second)`。
+每次调用只请求删除一个端点。只有当前配对中属于该物种的粒子指针才会登记删除。同种配对的两次调用使用同一个物种标签。
+删除在回调返回时生效，重复删除同一粒子只登记一次。
+
+完整碰撞步调用 `execute_collision_model<Model>(ctx, dt)`。其中的入射阶段 `execute_incident_collisions<Model::collision_types_tuple>(ctx, dt)` 按入射物种遍历并运行对应碰撞通道。
+完整碰撞步中，每个入射物种遍历一次。每个粒子先执行 MCC，再按更新后的状态生成全部 DPMCC 请求。背景批次在配对前过滤失效请求并重新计数，每批最多两段：第一段包含全部同种通道，第二段包含全部异种通道，前一段完成后才开始后一段。所有产物在全部批次结束后统一回填，从下一步开始参与碰撞。产物缓冲在碰撞开始前预留容量，回填时直接插入并清空，不再根据占用率提前翻倍扩容。
+执行前复用抽样通道组：入射物种、背景物种及 MCC/DPMCC 类型相同的通道属于同组。对每种产物，组内取单次最大产物数，乘以本步开始时的入射粒子数，再跨组累加并加上缓冲已有产物数。product_species_tags 中同一 Tag 的重复次数表示单次碰撞对此物种的最大插入次数；例如 tuple<Electron, Electron> 声明最多新增两个电子。各产物分别取最大值，MCC 和 DPMCC 分组分别累加。容量估算仅覆盖正常生成的请求，不考虑手工预置请求。插入次数上限由回调遵守，不新增逐次计数，仍保留缓冲溢出检查。容量计算在本步开始时按需读取各入射物种的有效粒子数，同一物种在产物和请求预留中共用一个宿主局部缓存；该缓存不参与碰撞中的失效过滤，下一步重新建立。
+请求缓冲预留先用宿主端 extent() 作为本步新增请求数的上界，加上已有请求数；容量足够时不回读有效粒子数。只有上界不满足时才读取并复用上述有效粒子数缓存，实际不足时按 max(所需容量, 原容量 + 原容量/2) 扩容。已有容量不缩小；该增长策略仅用于请求缓冲，产物预留保持原规则。
+同种配对的入射标记数组由对应物种上下文持有，仅在同种段存在待处理请求时按需分配，并按约 1.5 倍增长复用。每个非空同种段先清零当前extent范围，再由过滤后的请求写标记；后续通道共享本段标记，不重复清零。数组保留到物种上下文销毁，不进入设备访问器；异种通道和纯MCC不分配。
 框架提供了模板元编程工具, 可以在提供的类型元组范围上进行遍历, 允许写出声明式的模型定义。
 
 一次 MCC 执行的流程是：
@@ -436,7 +456,7 @@ PSuM 的碰撞模块分为两类：
 2. 在核函数中插值背景密度，计算碰撞概率
 3. 随机选择具体碰撞通道
 4. 修改当前粒子，或把新粒子 push_back 到某一物种的缓冲区
-5. 所有碰撞结束后，execute_all_clean_buffers 把 buffer 批量 insert 回 particle_group
+5. 所有碰撞结束后，flush_product_buffers 把 buffer 批量 insert 回 particle_group
 ```
 
 buffer 的存在很重要。
@@ -448,20 +468,53 @@ buffer 的存在很重要。
 有些碰撞不能只看一个粒子和背景场，而必须找到另一个真实粒子作为碰撞对象。
 DPMCC 通过“延迟配对”处理这一类问题。
 
-一个延迟配对碰撞类型会继承 `base_of_deferred_pairing_collision`。
-`standard_dpmccm_context` 会从 `mcc_model` 的所有碰撞通道中筛选出这些类型，为每种延迟碰撞准备一个 buffer。
+一个延迟配对碰撞类型会继承 `deferred_pairing_collision_tag`。
+
+DPMCC 必须提供 request_probability(ctx) -> double、
+pair_collision_cross_section(pair,ctx) -> double（物理截面，单位 m^2）和
+pair_collide(pair,ctx) -> void，不再使用单粒子 collision_cross_section(v2)。
+MCC 仍保留原单粒子截面接口。
+
+请求概率是每条通道的实际概率，必须有限且非负，同一抽样组的总和不得超过 1；
+剩余概率表示不发请求。非法概率组不产生请求，不自动归一化。
+框架不再为请求概率乘速度、密度或 dt；返回固定值（例如 0.25）时，
+静止入射粒子也可发请求。配对执行时再次调用选中通道的 request_probability(ctx)。模型须保证同一步内两次返回相同的值，可使用固定参数或在本步保持不变的上下文数据。
+
+配对后框架计算：
+p = factor * sigma * |v_first - v_second| * n_background * dt / request_probability。
+同种通道 factor=0.5*(N-1)/N，异种通道 factor=1；N 小于 2 时不执行同种碰撞。
+各物种的粒子位置使用相同的物理坐标约定。请求入格、背景粒子入格和背景密度插值均采用背景物种的投影。密度取自入射粒子所在的位置。
+截面回调不得再包含同种系数、密度、dt 或请求概率补偿。
+保留原有非法概率警告和超过 1 的截断；非法截面会警告并拒绝碰撞。
+没有引入 M/K 补偿。
+
+`collision_channel_contexts` 会从 `collision_model` 筛选这些类型，以碰撞类型为键为每种通道准备一个 buffer。
 
 执行流程是：
 
 ```text
-1. 普通 MCC 阶段运行时，入射粒子如果触发延迟碰撞，就把 {位置, 粒子指针, 空指针} 写入 DPMCC buffer
+1. 入射粒子触发延迟碰撞时，把 {uint32_t 网格编号, {&p, nullptr}} 写入 DPMCC buffer
 2. pairing_engine 根据空间网格把这些请求映射到分区
-3. 遍历背景粒子，抢占每个分区中的请求，填入第二个粒子指针
-4. clean_buffer 再次遍历 buffer，对已经配对的粒子调用 Col::pair_collide(p1, p2, ctx_acc)
+3. 遍历背景粒子，抢占每个分区中的请求，把选中的背景粒子指针填入第二个端点
+4. 框架根据双粒子物理截面计算接受概率，无锁抽样；仅接受后调用 pair_collide
 ```
 
-`pairing_engine` 内部维护每个网格单元的粒子计数 `n_counts_` 和 ticket 计数 `ticket_counters_`。
-`oversample_factor` 控制背景粒子参与配对的概率，避免在请求数量较少时完全配不到粒子，也避免请求数量很大时所有粒子都被过度扫描。
+从统一生成请求到全部背景批次执行完毕，粒子组须保持端点地址和槽位归属稳定。手工分阶段调用时，应等涉及该粒子组的待处理请求全部完成后，再扩容、重排或复用空槽。
+异种请求要求不同的粒子组。同种段先过滤失效请求，再把所有同种通道中仍有效的请求端点统一标记为入射组；其余有效粒子构成背景组。标记按粒子原始槽位索引，每槽一字节，由物种上下文保留并复用，每个非空同种段清零当前 extent 范围，完成标记后再遍历背景，配对时只读。正常请求生成保证每个入射粒子在同种段只发一个请求，背景粒子也最多领取一个请求，因此两个端点以及不同通道的配对均不重叠；不需要锁表、原子占用或解锁。手工添加请求也必须保证同段入射端点不重复。第一段存活的粒子仍可参与第二段的异种碰撞；下一批重新按请求划分角色。绕过 deal 手工提交配对时，调用者须保证同一并行执行中的端点不重叠。
+
+每个 DPMCC 背景物种持有一个配对引擎。各通道保留各自的原始请求缓冲，同种段和异种段依次复用引擎。每段根据通道缓冲的长度给请求连续编号。按请求生成时记录的网格号统计仍有效的请求，扫描每格计数后，将每个有效请求的 32 位编号写入对应分区。同种段同时标记有效入射端点。整个分区保留在设备上。
+
+每个合格背景粒子在本格取一次票。票号对应分区中的请求编号。框架按通道的编号上界定位请求，以编译期常量下标访问对应的原始通道缓冲并写入背景指针。所有通道共用票号，没有声明顺序优先级。配对结束后，一个核遍历本段的原始请求缓冲，跳过未配对项，并使用所属通道执行碰撞。概率拒绝后不重配。清空已处理的请求后才开始下一段，所有背景批次完成后再回填产物。
+
+`species_contexts` 在构造时拒绝将不同物种标签绑定到同一粒子组。配对网格由各背景物种的密度场确定，因此同一入射粒子发往不同背景的请求可以带有不同的格号。每个背景批次使用该背景自己的配对引擎和分区数据。
+
+只有模型中存在同种 DPMCC 通道的物种才在 species_context 内分配 uint32_t 单元中心粒子计数场，网格与该物种密度场一致。每次请求生成前清零，在同种通道组内、请求抽样前统计 MCC 后仍有效且位于配对网格内的粒子；多个同种通道共享该组，每个粒子只计一次，未发请求的粒子也计入。该场在请求核完成后供碰撞接受概率读取，表示请求生成时的快照，不随后续 DPMCC 消耗更新，也不计入最后回填的产物。异种 DPMCC 和纯 MCC 不分配该资源。直接调用底层同种碰撞执行接口的测试需自行提供计数。此有限粒子数修正不补偿背景不足或配对偏好；若密度与计数不对应同一状态，不能据此宣称概率严格无偏。
+
+同种通道按已发请求划分两组，不额外随机分组，不修改请求概率；有限粒子数系数由框架统一应用。在一个有 N 个有效粒子的单元中，若 R 个粒子发出同种请求，最多形成 min(R,N-R) 对；全部粒子都发请求时没有背景候选，配对数为零。配对完成后执行碰撞，不补偿未匹配请求。
+
+每段支持少于 2^32 条原始请求。每格的 32 位计数在分区写入时递减到零，随后复用为取票计数器。空段跳过分区与执行。
+
+背景粒子按槽位置换遍历，每段在宿主端通过 std::random_device 生成随机种子，不依赖粒子随机数流。有效且位于网格内的粒子直接尝试领取请求，不再读取密度或随机跳过；票号直接对应请求编号，不增加每格请求置换。背景随机遍历不保证请求队列前缀是均匀随机子集；背景不足造成的未匹配请求直接跳过；同种入射组排除规则会减少可用背景候选，格内写入顺序会影响哪些请求获得配对。
 
 该模块也提供了许多元编程工具。
 
