@@ -114,6 +114,39 @@ namespace particle_boundary {
             }
         }
 
+        // method used in detect.
+        bool far_from_any(double p1x, double p1y, double p1z, double p2x, double p2y, double p2z) const {
+            if (udf_enabled_){
+                double nx1 = (p1x - x0_) * r_dx_;
+                double ny1 = (p1y - y0_) * r_dy_;
+                double nz1 = (p1z - z0_) * r_dz_;
+                double nx2 = (p2x - x0_) * r_dx_;
+                double ny2 = (p2y - y0_) * r_dy_;
+                double nz2 = (p2z - z0_) * r_dz_;
+
+                int ci = sycl::floor(nx1);
+                int cj = sycl::floor(ny1);
+                int ck = sycl::floor(nz1);
+
+                if (ci >= 0 && ci < I_ && cj >= 0 && cj < J_ && ck >= 0 && ck < K_) {
+                    int cell_idx = ci * J_ * K_ + cj * K_ + ck;
+                    float udf_val = udf_acc_[cell_idx];
+
+                    if (udf_val > 1.0f) {
+                        double dx = nx2 - nx1;
+                        double dy = ny2 - ny1;
+                        double dz = nz2 - nz1;
+                        double sqared_length = dx * dx + dy * dy + dz * dz;
+
+                        if (sqared_length < udf_val * udf_val) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
     private:
         int I_, J_, K_;
         double x0_, y0_, z0_;

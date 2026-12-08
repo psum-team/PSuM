@@ -29,6 +29,12 @@ namespace psum_runtime {
         static_assert(std::is_trivially_copyable_v<mats_acc>, "the table holds these by value");
         using buffer_t = psum::particle_container::device_vector<Particle>;
 
+        struct hit_entry {
+            double fx, fy, fz;
+            Particle* where;
+        };
+        using hit_buffer_t = psum::particle_container::device_vector<hit_entry>;
+
         struct record_entry {
             int material;                 // the record's index in the set
             Particle particle;
@@ -310,13 +316,16 @@ namespace psum_runtime {
 
         void set_population(int population) { need_state(); population_ = population; }
 
-        void set_with_species(int population, const psum_obj_species_desc& species) {
+        void set_with_species(int population, const psum_obj_species_desc& species, size_t count) {
             need_state();
             population_ = population;
             bound_charge_ = species.has_global_charge ? species.global_charge : 0.0;
             bound_mass_ = species.has_global_mass ? species.global_mass : 0.0;
             bound_weight_ = species.has_global_weight ? species.global_weight : 1.0;
             given_ = uint8_t((species.has_global_charge ? 1 : 0) | (species.has_global_mass ? 2 : 0) | (species.has_global_weight ? 4 : 0));
+            if (!hits_) hits_.emplace(queue_, 1);
+            hits_->reserve(count + 1);
+            hits_->clear();
         }
         // the atom species' weight, for the atoms a dielectric makes where the particles carry no weight of their own
         void atom_weight(double weight) { need_state(); atom_weight_ = weight; }
@@ -355,6 +364,9 @@ namespace psum_runtime {
         }
 
         record_buffer_t& record_buffer() { need_state(); return *records_; }
+
+        hit_buffer_t& hit_buffer() { need_state(); return *hits_; }
+        hit_buffer_t::acc_type hit_access(sycl::handler& h) const { need_state(); return hits_->get_access(h); }
 
         std::vector<size_t> record_counts() const { need_state(); return (*record_counts_).to_host(); }
 
@@ -397,6 +409,7 @@ namespace psum_runtime {
         bool records_here_ = false;
         std::optional<record_buffer_t> records_;
         std::optional<psum::field::device_array<size_t>> record_counts_;
+        std::optional<hit_buffer_t> hits_;
     };
 
 }

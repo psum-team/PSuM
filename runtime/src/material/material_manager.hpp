@@ -312,7 +312,7 @@ namespace material {
         template <int Dim>
         void prepare(const registered_species& s, size_t count, const scalar_manager& scalars, field_manager<Universe>& fields) {
             set_t<Dim>& set = this->template set<Dim>();
-            set.set_with_species(s.population, s.desc);
+            set.set_with_species(s.population, s.desc, count);
             const registered_species* atom = populations_.registered(PSUM_POPULATION_ATOM, Dim);
             const bool recombine = s.population == PSUM_POPULATION_ION && atom;
             if (recombine) set.atom_weight(atom->desc.has_global_weight ? atom->desc.global_weight : 1.0);
@@ -416,6 +416,7 @@ namespace material {
             try {
                 rt.get_trigger().set(triangles, box.lo[0], box.lo[1], box.lo[2], box.hi[0], box.hi[1], box.hi[2], box.cells[0], box.cells[1], box.cells[2]);
                 rt.get_trigger().set_restrict();
+                rt.get_trigger().set_acceleration_UDF(true);
             } catch (const std::exception&) {
                 return PSUM_ERR_EXCEPTION;
             }
