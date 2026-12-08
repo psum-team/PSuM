@@ -191,7 +191,7 @@ static void conductor_case(const std::string& dir, int dim) {
     // once more through the other operators, on fields that are nought: the same walls, the same accounting
     const double injected = -double(many);
     psum_obj_grid_desc box = [&] { psum_obj_grid_desc d{}; d.name = "box"; d.dim = dim;
-        for (int c = 0; c < dim; c++) d.lower[c] = -2.0, d.upper[c] = 2.0, d.node_count[c] = 9; return d; }();
+        for (int c = 0; c < dim; c++) d.lower[c] = -2.0, d.upper[c] = 2.0, d.cell_count[c] = 9; return d; }();
     psum_obj_field_desc e_field = [&] { psum_obj_field_desc d{}; d.name = "E"; d.on_device = 1; d.quantity_size = dim; d.scalar_kind = PSUM_SCALAR_DOUBLE; return d; }();
     psum_obj_field_desc b_field = [] { psum_obj_field_desc d{}; d.name = "Bz"; d.on_device = 1; d.quantity_size = 1; d.scalar_kind = PSUM_SCALAR_DOUBLE; return d; }();
     OK("grid created", psum_engine_grid_create(e, &box));

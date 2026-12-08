@@ -79,7 +79,7 @@ namespace psum_runtime {
             for (int c = 0; c < 3; c++) {
                 box.lo[c] = stl.lo[c] - pad;
                 box.hi[c] = stl.hi[c] + pad;
-                box.cells[c] = std::max(16, int(std::lround(128.0 * span[c] / longest)));
+                box.cells[c] = std::max(16, int(std::lround(256.0 * span[c] / longest)));
             }
             return box;
         }

@@ -233,12 +233,15 @@ namespace particle_operation_dispatch {
     using leave_acc_t = psum::particle_container::device_vector_acc<
         typename Universe::template particle<Dim>>;
 
-    // The particle boundaries of a push: the router of the species' dimension when the species is one of
-    // the material set's populations (Router), or none (void), and the push is free. What a kernel takes of it
     template <typename Router>
-    auto boundary_access(Router* router, sycl::handler& h) {
+    auto trigger_access(Router* router, sycl::handler& h) {
         if constexpr (std::is_void_v<Router>) return 0;
-        else return router->get_access(h);
+        else return router->get_trigger().get_access(h);
+    }
+    template <typename Router>
+    auto hits_access(Router* router, sycl::handler& h) {
+        if constexpr (std::is_void_v<Router>) return 0;
+        else return router->get_material_set().hit_access(h);
     }
 
     // true = may deposit; false = was invalidated (and must be skipped).
@@ -273,6 +276,39 @@ namespace particle_operation_dispatch {
                 Validator::make_invalid(p);
             }
             return inside;
+        }
+    }
+
+    template <int Id, typename Universe, int Dim, typename Group, typename Router, typename DepField, typename Leave>
+    void deal_hits(Router* router, Group& grp, const constants<typename Group::value_type>& k, DepField& dep, Leave& lv,
+                   const ingrid_bounds<std::remove_cvref_t<DepField>::Dimension>& bnd, bool want_dep, bool gate_always) {
+        if constexpr (!std::is_void_v<Router>) {
+            using part_t = typename Group::value_type;
+            auto& set = router->get_material_set();
+            using entry_t = typename std::remove_cvref_t<decltype(set)>::hit_entry;
+            const part_t* first = grp.get_content().data();
+            set.hit_buffer().for_each([&](sycl::handler& h) {
+                auto rt_acc = router->get_access(h);
+                auto d_acc = dep.get_access(h);
+                auto lv_acc = lv.get_access(h);
+                auto invalid = grp.get_invalid_indexes().get_access(h);
+                return [=](entry_t& e) {
+                    part_t& p = *e.where;
+                    const std::array<double, 3> from = {e.fx, e.fy, e.fz};
+
+                    const bool gone = particle_operation::taken<typename Group::validator>(rt_acc, from, p);
+                    if (!gone) {
+                        if (gate_always) {
+                            if (deposit_allowed<typename Group::validator, Id, Universe, Dim>(p, bnd, &lv_acc) && want_dep)
+                                particle_operation::deposit<e_strategy_at<Id, Universe::e_order>>(p, d_acc, k.weight_charge_of(p));
+                        } else if (want_dep) {
+                            if (deposit_allowed<typename Group::validator, Id, Universe, Dim>(p, bnd, &lv_acc))
+                                particle_operation::deposit<e_strategy_at<Id, Universe::e_order>>(p, d_acc, k.weight_charge_of(p));
+                        }
+                    }
+                    if (!Group::validator::is_valid(p)) invalid.push_back(size_t(e.where - first));
+                };
+            });
         }
     }
 
@@ -314,18 +350,20 @@ namespace particle_operation_dispatch {
             grp.for_each([&](sycl::handler& h) {                                  \
                 auto acc = df.get_access(h);                                      \
                 auto lv_acc = lv.get_access(h);                                   \
-                auto rt_acc = boundary_access(router, h);                         \
+                auto tri_acc = trigger_access(router, h);                      \
+                auto hits_acc = hits_access(router, h);                        \
                 return [=](part_t& p) {                                           \
                     std::array<double, 3> from;                                   \
                     if constexpr (!std::is_void_v<Router>) from = particle_operation::where(p); \
                     particle_operation::drift(p, dt);                             \
-                    if constexpr (!std::is_void_v<Router>) if (particle_operation::taken<typename Group::validator>(rt_acc, from, p)) return; \
+                    if constexpr (!std::is_void_v<Router>) if (particle_operation::deal_later(tri_acc, hits_acc, from, p)) return; \
                     if (want_dep &&                                               \
                         deposit_allowed<typename Group::validator, i, Universe, Dim>(p, bnd, &lv_acc))       \
                         particle_operation::deposit<e_strategy_at<i, Universe::e_order>>( \
                             p, acc, k.weight_charge_of(p));                              \
                 };                                                                \
             });                                                                   \
+            deal_hits<i, Universe, Dim, Group, Router>(router, grp, k, df, lv, bnd, want_dep, false);\
             return PSUM_OK;                                                             \
         } else                                                                    \
             return PSUM_ERR_NOT_FOUND;
@@ -453,18 +491,20 @@ namespace particle_operation_dispatch {
                 auto acc = f.get_access(h);                                                 \
                 auto d_acc = dref.get_access(h);                                            \
                 auto lv_acc = lv.get_access(h);                                             \
-                auto rt_acc = boundary_access(router, h);                                   \
+                auto tri_acc = trigger_access(router, h);                      \
+                auto hits_acc = hits_access(router, h);                        \
                 return [=](part_t& p) {                                  \
                     std::array<double, 3> from;                                                           \
                     if constexpr (!std::is_void_v<Router>) from = particle_operation::where(p);           \
                     particle_operation::leapfrog<e_strategy_at<i, Universe::e_order>>(                    \
                         p, acc, k.q_m_of(p), dt);                                                   \
-                        if constexpr (!std::is_void_v<Router>) if (particle_operation::taken<typename Group::validator>(rt_acc, from, p)) return; \
+                        if constexpr (!std::is_void_v<Router>) if (particle_operation::deal_later(tri_acc, hits_acc, from, p)) return; \
                     if (deposit_allowed<typename Group::validator, i, Universe, Dim>(p, bnd, &lv_acc) && want_dep)          \
                         particle_operation::deposit<e_strategy_at<i, Universe::e_order>>(                 \
                             p, d_acc, k.weight_charge_of(p));                                      \
                 };                                                                          \
             });                                                                             \
+            deal_hits<i, Universe, Dim, Group, Router>(router, grp, k, dref, lv, bnd, want_dep, true);\
             return PSUM_OK;                                                                       \
         } else                                                                              \
             return PSUM_ERR_NOT_FOUND;
@@ -605,7 +645,8 @@ namespace particle_operation_dispatch {
                 auto b_acc = bf.get_access(h);                                              \
                 auto d_acc = dref.get_access(h);                                            \
                 auto lv_acc = lv.get_access(h);                                             \
-                auto rt_acc = boundary_access(router, h);                                   \
+                auto tri_acc = trigger_access(router, h);                      \
+                auto hits_acc = hits_access(router, h);                        \
                 return [=](part_t& p) {                                  \
                     std::array<double, 3> from;                                                           \
                     if constexpr (!std::is_void_v<Router>) from = particle_operation::where(p);           \
@@ -613,7 +654,7 @@ namespace particle_operation_dispatch {
                         e_strategy_at<e_id_constant, Universe::e_order>,                    \
                         b_strategy_at<i, Universe::b_order>>>(                              \
                         p, e_acc, b_acc, k.q_m_of(p), dt);                                          \
-                        if constexpr (!std::is_void_v<Router>) if (particle_operation::taken<typename Group::validator>(rt_acc, from, p)) return; \
+                        if constexpr (!std::is_void_v<Router>) if (particle_operation::deal_later(tri_acc, hits_acc, from, p)) return; \
                     if (deposit_allowed<typename Group::validator, e_id_constant, Universe, Dim>(p, bnd, &lv_acc) &&        \
                         want_dep)                                                           \
                         particle_operation::deposit<e_strategy_at<e_id_constant,                          \
@@ -621,6 +662,7 @@ namespace particle_operation_dispatch {
                             p, d_acc, k.weight_charge_of(p));                                      \
                 };                                                                          \
             });                                                                             \
+            deal_hits<e_id_constant, Universe, Dim, Group, Router>(router, grp, k, dref, lv, bnd, want_dep, true);\
             return PSUM_OK;                                                                       \
         } else                                                                              \
             return PSUM_ERR_NOT_FOUND;

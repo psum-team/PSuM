@@ -6,7 +6,13 @@ language: [English](README.md) | 中文
 
 PSuM 是一个面向 PIC（Particle-in-Cell）算法的 C++/SYCL 框架。它希望用同一份程序表达粒子、场、边界和碰撞等计算逻辑，并尽量适配 CPU、GPU 等不同硬件。
 
-目前，PSuM 以源码形态提供框架库功能：功能以源代码形式给出，随本仓库的 `include/` 与 `src/` 需要一起编译进你的程序——PSuM 不以预编译二进制或可安装 C++ 包的形式分发。
+PSuM 通过三种形态提供能力：
+
+- 源码库：功能以源代码形式给出，随本仓库的 `include/` 与 `src/` 一并编译进你的程序，直接使用框架的 C++ 接口与实现
+- 二进制库：以细粒度 C-API 为接口提供二进制库（runtime），在你的程序源码中只需要引入 `runtime/include`
+- Python 绑定：在 Runtime 之上提供 Python 调度层，便于脚本化搭建仿真
+
+三种形态的功能性和理论性能递减, 但提供逐步改善的简洁性。
 
 官方网站：<https://psum.space>
 
@@ -56,6 +62,7 @@ PIC（Particle-in-Cell）方法天然包含大量粒子级并行计算，适合�
 - 想写自己的程序：阅读 [编程指南](docs/programming.md)，了解 tag、粒子容器、场量、求解器和边界系统。
 - 想理解 PIC 背景：阅读 [PIC 简介](docs/pic.md)。
 - 想参与框架开发：阅读 [框架设计](docs/design.md) 和 `docs/detailed_design/` 下的设计文档。
+- 想使用 C 接口(runtime)：阅读 [Runtime 用户文档](docs/runtime.md)。
 - 辅助脚本 `repo_heatmap.py` 可生成 `src/` 的代码分布热力图（依赖：pandas、plotly、matplotlib；PNG 导出另需 Kaleido）。
 更完整的导航见 [PSuM 文档索引](docs/index.md)。
 

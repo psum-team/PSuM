@@ -27,3 +27,8 @@ particle_collision/test9
 particle_container/test_pg_complex
 particle_container/test_pg_shuffle
 serialization/test7
+../runtime/test/test_particle_boundary
+../runtime/test/sheath
+../runtime/test/tsi
+../runtime/test/test_boundary_charge
+../runtime/test/test_errors

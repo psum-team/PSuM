@@ -134,6 +134,7 @@ namespace geometry {
             return -1;
         }
 
+        while (true) {
         double t_vec0 = (state.I_here + 1 - state.p1x) / state.dirx;
         double t_vec1 = (state.J_here + 1 - state.p1y) / state.diry;
         double t_vec2 = (state.K_here + 1 - state.p1z) / state.dirz;
@@ -186,7 +187,7 @@ namespace geometry {
             state.last_idx = newIdx;
             return newIdx;
         }
-        return trace_to_idxs_next(state);
+        }
     }
 
     inline bool line_seg_tri_intersect_test(
@@ -363,45 +364,69 @@ namespace geometry {
             return;
         }
 
-        udf.resize(I * J * K);
+        const int N = I * J * K;
+        udf.resize(N);
+        const int max_d = std::max(udf_k - 1, 0);
+        const int max_d2 = max_d * max_d;
+
+        std::vector<int> buf0(N), buf1(N);
+#pragma omp parallel for
+        for (int idx = 0; idx < N; ++idx) {
+            buf0[idx] = occupancy[idx] ? 0 : max_d2;
+        }
 
 #pragma omp parallel for
         for (int ci = 0; ci < I; ++ci) {
             for (int cj = 0; cj < J; ++cj) {
+                int base = (ci * J + cj) * K;
                 for (int ck = 0; ck < K; ++ck) {
-                    int cell_idx = ci * J * K + cj * K + ck;
-                    if (occupancy[cell_idx]) {
-                        udf[cell_idx] = 0.0f;
-                    } else {
-                        float min_dist = 1e30f;
-                        for (int di = -udf_k; di <= udf_k; ++di) {
-                            for (int dj = -udf_k; dj <= udf_k; ++dj) {
-                                for (int dk = -udf_k; dk <= udf_k; ++dk) {
-                                    int ni = ci + di;
-                                    int nj = cj + dj;
-                                    int nk = ck + dk;
-                                    if (ni >= 0 && ni < I && nj >= 0 && nj < J && nk >= 0 && nk < K) {
-                                        int neighbor_idx = ni * J * K + nj * K + nk;
-                                        if (occupancy[neighbor_idx]) {
-                                            int lb_i = std::max(abs(di)-1, 0);
-                                            int lb_j = std::max(abs(dj)-1, 0);
-                                            int lb_k = std::max(abs(dk)-1, 0);
-
-                                            float lb_dist = sycl::sqrt(
-                                                static_cast<float>(lb_i * lb_i + lb_j * lb_j + lb_k * lb_k)
-                                            );
-
-                                            if (lb_dist < min_dist) {
-                                                min_dist = lb_dist;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        udf[cell_idx] = (min_dist < 1e29f) ? min_dist : static_cast<float>(udf_k - 1);
-                        udf[cell_idx] = std::min(udf[cell_idx], static_cast<float>(udf_k - 1));
+                    int best = max_d2;
+                    int lo = std::max(0, ck - max_d);
+                    int hi = std::min(K - 1, ck + max_d);
+                    for (int nk = lo; nk <= hi; ++nk) {
+                        int d = std::max(std::abs(ck - nk) - 1, 0);
+                        best = std::min(best, buf0[base + nk] + d * d);
                     }
+                    buf1[base + ck] = best;
+                }
+            }
+        }
+
+#pragma omp parallel for
+        for (int ci = 0; ci < I; ++ci) {
+            for (int cj = 0; cj < J; ++cj) {
+                int out_base = (ci * J + cj) * K;
+                std::fill_n(buf0.data() + out_base, K, max_d2);
+                int lo = std::max(0, cj - max_d);
+                int hi = std::min(J - 1, cj + max_d);
+                for (int nj = lo; nj <= hi; ++nj) {
+                    int d = std::max(std::abs(cj - nj) - 1, 0);
+                    int d2 = d * d;
+                    int in_base = (ci * J + nj) * K;
+                    for (int ck = 0; ck < K; ++ck) {
+                        buf0[out_base + ck] = std::min(buf0[out_base + ck], buf1[in_base + ck] + d2);
+                    }
+                }
+            }
+        }
+
+#pragma omp parallel for
+        for (int ci = 0; ci < I; ++ci) {
+            int lo = std::max(0, ci - max_d);
+            int hi = std::min(I - 1, ci + max_d);
+            for (int cj = 0; cj < J; ++cj) {
+                int out_base = (ci * J + cj) * K;
+                std::fill_n(buf1.data() + out_base, K, max_d2);
+                for (int ni = lo; ni <= hi; ++ni) {
+                    int d = std::max(std::abs(ci - ni) - 1, 0);
+                    int d2 = d * d;
+                    int in_base = (ni * J + cj) * K;
+                    for (int ck = 0; ck < K; ++ck) {
+                        buf1[out_base + ck] = std::min(buf1[out_base + ck], buf0[in_base + ck] + d2);
+                    }
+                }
+                for (int ck = 0; ck < K; ++ck) {
+                    udf[out_base + ck] = sycl::sqrt(static_cast<float>(buf1[out_base + ck]));
                 }
             }
         }

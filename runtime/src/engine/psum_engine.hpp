@@ -70,10 +70,12 @@ namespace psum_runtime {
                 return checked(call());
             } catch (const std::overflow_error& e) {   // a device_vector whose capacity was exceeded
                 return checked(fail_.report(PSUM_ERR_OVERFLOW, e.what()));
-            } catch (const std::exception& e) {
+            } catch (const psum::field_solver::backend_error& e) {
                 return checked(fail_.report(PSUM_ERR_BACKEND, e.what()));
+            } catch (const std::exception& e) {
+                return checked(fail_.report(PSUM_ERR_EXCEPTION, e.what()));
             } catch (...) {
-                return checked(fail_.report(PSUM_ERR_BACKEND, "an exception the library did not describe"));
+                return checked(fail_.report(PSUM_ERR_EXCEPTION, "an exception the library did not describe"));
             }
         }
         int last_error(psum_error* out) const {
@@ -121,7 +123,7 @@ namespace psum_runtime {
             if (d.dim < 1 || d.dim > 3) return fail_.report(PSUM_ERR_ARG, "dim is not 1, 2 or 3");
             // what the library would throw on: said here, as a code, with the grid's name
             for (int i = 0; i < d.dim; i++)
-                if (d.node_count[i] < 1 || !(d.lower[i] < d.upper[i])) {
+                if (d.cell_count[i] < 1 || !(d.lower[i] < d.upper[i])) {
                     return fail_.report(PSUM_ERR_ARG, std::string("the grid '") + d.name
                         + "' needs at least one cell on every axis, and a lower bound below its upper bound");
                 }

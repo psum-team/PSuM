@@ -19,7 +19,8 @@ PSuM 的源码组织遵循如下基本原则：**用户入口和实现细节分�
 - `test/`：模块测试。它和 `src/` 大体保持平行结构，例如 `test/field/` 测试 `src/field/`，`test/field_solver/` 测试 `src/field_solver/`。
 - `example/`：教学示例。这里的程序应该比测试更适合阅读，用来展示最小 API 用法。
 - `application/`：实际算例或 benchmark。这里可以包含更完整的物理模型、配置文件和输出流程。
-- `pypsum/`：Python 侧支持，目前主要服务于序列化相关的 Python/C++ 互操作，不应理解为完整 Python 版 PSuM。
+- `runtime/`：C 接口 runtime，对 C++ 实现的 C 封装，编译为 `bin/psumrt.so`；自带测试在 `runtime/test/`。
+- `pypsum/`：提供PSuM核心能力的Python 侧支持; 当runtime不可用或相关编译开关关闭时, 退化为PSuM序列化相关的 Python/C++ 互操作。
 - `docs/`：项目文档。
 - `docker_install/`：Docker 安装路径，与本地依赖安装互为替代。
 
@@ -43,7 +44,8 @@ using namespace psum::prelude;
 - `include/psum/particle_boundary.hpp`
 - `include/psum/particle_collision.hpp`
 
-PSuM 目前是一个框架库，以源码形式提供功能而非以二进制提供：使用者将完整源码树纳入自己的编译过程，`include/psum/` 公共入口与 `src/` 实现共同构成被编译的源码集。
+当作为源码库使用时，使用者需将完整源码树纳入自己的编译过程，`include/psum/` 公共入口与 `src/` 实现共同构成被编译的源码集。
+此外，`runtime/` 子项目另提供可选的动态库形态 `runtime/bin/psumrt.so`（C 接口）。
 当前项目中许多实现以 header-only 形式存在，因此公共入口最终会包含 `src/` 下的实现头文件。
 但从设计上看，`include/psum/` 仍然是用户侧边界；应用代码应优先依赖公共入口，而不是直接把 `src/` 的目录结构当作稳定 API。
 
@@ -61,8 +63,9 @@ PSuM 目前是一个框架库，以源码形式提供功能而非以二进制提
 - `test/particle_boundary/`：验证 STL 载入、几何相交、空间分区、boundary router 和材料行为。
 - `test/particle_collision/`：验证 MCC/DPMCC、pairing engine 和碰撞相关工具。
 - `test/pypsum/`：验证 Python/C++ 序列化互操作。
+- `runtime/test/`：验证 C 接口和 `psumrt.so`，入口为 `make check`。
 
-批量验证入口为 `test/runCheck.sh`，会编译并短超时运行所有可执行目标（冒烟测试）。
+批量验证入口为 `test/runCheck.sh`，会编译并短超时运行所有可执行目标（冒烟测试）。`config.mk` 里设置了 `USE_RUNTIME=1` 时，最后则会执行 `make check` 运行相关测试。
 
 如果新增 `src/<module>/`，原则上也应考虑新增或扩展 `test/<module>/`。
 示例程序则应放在 `example/` 或 `application/`，不要把测试代码当作用户教程来维护。

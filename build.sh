@@ -25,9 +25,15 @@ if [ "${USE_RUNTIME}" = "1" ]; then
     echo "=== Building the runtime (psumrt.so) ==="
     cd "${SCRIPT_DIR}/runtime"
     make bin/psumrt.so
+
+    echo ""
+    echo "=== Testing the runtime (C interface) ==="
+    cd "${SCRIPT_DIR}/runtime/test"
+    make test_errors
+    ./test_errors
 else
     echo ""
-    echo "=== Skipping the runtime (USE_RUNTIME=1 builds it) ==="
+    echo "=== Skipping the runtime (USE_RUNTIME=0 in config.mk) ==="
 fi
 
 if [ -z "${PSUM_SKIP_PYTHON:-}" ]; then

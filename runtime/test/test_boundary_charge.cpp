@@ -33,8 +33,8 @@ static int dielectric_charge_case(const std::string& dir, int dim, int op, std::
     const double dt = 1e-7;
     psum_engine_t e = psum_engine_create();
 
-    psum_obj_grid_desc g_free = { .name="g_free", .dim=dim, .lower={-1.2, -1.2, -1.2}, .upper={1.6, 1.6, 1.6}, .node_count={15, 15, 15} };
-    psum_obj_grid_desc g_dep = { .name="g_dep", .dim=dim, .lower={0.3, -1.2, -1.2}, .upper={0.7, 1.6, 1.6}, .node_count={9, 7, 7} };
+    psum_obj_grid_desc g_free = { .name="g_free", .dim=dim, .lower={-1.2, -1.2, -1.2}, .upper={1.6, 1.6, 1.6}, .cell_count={15, 15, 15} };
+    psum_obj_grid_desc g_dep = { .name="g_dep", .dim=dim, .lower={0.3, -1.2, -1.2}, .upper={0.7, 1.6, 1.6}, .cell_count={9, 7, 7} };
     psum_obj_field_desc free_q = { .name="free", .on_device=1, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE };
     psum_obj_field_desc dep_q = { .name="deposited", .on_device=1, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE };
     psum_obj_field_desc E = { .name="E", .on_device=1, .quantity_size=dim, .scalar_kind=PSUM_SCALAR_DOUBLE };   // of nought: the leapfrog's electrons go straight
@@ -113,8 +113,8 @@ static int record_charge_case(const std::string& dir, int dim, int op, const std
     const double dt = 1e-7;
     psum_engine_t e = psum_engine_create();
 
-    psum_obj_grid_desc g_free = { .name="g_free", .dim=dim, .lower={-1.2, -1.2, -1.2}, .upper={1.6, 1.6, 1.6}, .node_count={15, 15, 15} };
-    psum_obj_grid_desc g_dep = { .name="g_dep", .dim=dim, .lower={0.3, -1.2, -1.2}, .upper={0.7, 1.6, 1.6}, .node_count={9, 7, 7} };
+    psum_obj_grid_desc g_free = { .name="g_free", .dim=dim, .lower={-1.2, -1.2, -1.2}, .upper={1.6, 1.6, 1.6}, .cell_count={15, 15, 15} };
+    psum_obj_grid_desc g_dep = { .name="g_dep", .dim=dim, .lower={0.3, -1.2, -1.2}, .upper={0.7, 1.6, 1.6}, .cell_count={9, 7, 7} };
     psum_obj_field_desc free_q = { .name="free", .on_device=1, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE };
     psum_obj_field_desc dep_q = { .name="deposited", .on_device=1, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE };
     psum_obj_field_desc E = { .name="E", .on_device=1, .quantity_size=dim, .scalar_kind=PSUM_SCALAR_DOUBLE };

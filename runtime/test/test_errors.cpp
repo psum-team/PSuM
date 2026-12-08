@@ -53,7 +53,7 @@ static void forget(psum_engine_t eng) {
 static psum_obj_grid_desc grid(const char* name, int dim, double lo, double hi, int n0, int n1 = 0, int n2 = 0) {
     psum_obj_grid_desc g{}; g.name = name; g.dim = dim;
     const int n[3] = {n0, n1, n2};
-    for (int c = 0; c < dim && c < 3; c++) g.lower[c] = lo, g.upper[c] = hi, g.node_count[c] = n[c];
+    for (int c = 0; c < dim && c < 3; c++) g.lower[c] = lo, g.upper[c] = hi, g.cell_count[c] = n[c];
     return g;
 }
 static psum_obj_field_desc field(const char* name, bool on_device = true, int quantity_size = 1, int kind = PSUM_SCALAR_DOUBLE) {
@@ -110,7 +110,7 @@ int main() {
     CHK_MSG(psum_engine_grid_create(e, &g2), E(EXISTS, GRID), "an identical object exists in grid about g");
     forget(e);   // the words read next are this call's alone
     CHK(psum_engine_grid_create(e, &g3), E(CONFLICT_VALUE, GRID));
-    CHK(g3.node_count[0], 17);                                   // the refused descriptor was made authentic
+    CHK(g3.cell_count[0], 17);                                   // the refused descriptor was made authentic
     le(e); CHKS(err.message, "an object with other VALUE invariants exists in grid about g");
     auto gd = grid("g", 1, 0, 1, 17);
     CHK(psum_engine_grid_create(e, &gd), E(CONFLICT_TYPE, GRID));
@@ -135,7 +135,7 @@ int main() {
     auto f6 = f; f6.name = "zz";
     auto no_grid = grid("nope", 2, 0, 1, 4, 4);                  // never made
     CHK_MSG(psum_engine_field_create(e, &f6, &no_grid), E(NOT_FOUND, GRID), "no such object in grid about nope");
-    auto old_g = g; old_g.node_count[0] = 16;                    // the grid is not as this says
+    auto old_g = g; old_g.cell_count[0] = 16;                    // the grid is not as this says
     CHK_MSG(psum_engine_field_create(e, &f6, &old_g), E(CONFLICT_VALUE, GRID), "an object with other VALUE invariants exists in grid about g");
     CHK(psum_engine_field_create(e, &f6, nullptr), PSUM_ERR_ARG);
     auto u = f; u.name = "u"; u.quantity_size = 2; u.scalar_kind = PSUM_SCALAR_FLOAT;
@@ -523,9 +523,9 @@ int main() {
     {
         // before: an assertion, a throw the engine did not catch, or a null pointer read; each of
         // them ended the caller's process. All of them here, in this one process
-        auto gz = g; gz.name = "gz"; gz.node_count[0] = 0;            // no cell
+        auto gz = g; gz.name = "gz"; gz.cell_count[0] = 0;            // no cell
         auto ge = g; ge.name = "ge"; ge.upper[1] = ge.lower[1];       // no extent
-        auto g1c = g; g1c.name = "g1c"; g1c.node_count[0] = 1; g1c.node_count[1] = 1;
+        auto g1c = g; g1c.name = "g1c"; g1c.cell_count[0] = 1; g1c.cell_count[1] = 1;
         forget(e);   // the words read next are this call's alone
         CHK(psum_engine_grid_create(e, &gz), PSUM_ERR_ARG);
         le(e); CHKS(err.message, "the grid 'gz' needs at least one cell on every axis, and a lower bound below its upper bound");
@@ -542,7 +542,7 @@ int main() {
         {
             CHK(sizeof err.message == PSUM_ERROR_MESSAGE_MAX, 1);
             const std::string long_name(150, 'g');
-            auto gl = g; gl.name = long_name.c_str(); gl.node_count[0] = 0;      // no cell: the refusal names the grid
+            auto gl = g; gl.name = long_name.c_str(); gl.cell_count[0] = 0;      // no cell: the refusal names the grid
             const std::string said = "the grid '" + long_name
                 + "' needs at least one cell on every axis, and a lower bound below its upper bound";
             CHK(said.size() > 191, 1);

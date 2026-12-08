@@ -309,6 +309,14 @@ namespace psum_runtime {
             return router.deal(from[0], from[1], from[2], to[0], to[1], to[2], p) && !Validator::is_valid(p);
         }
 
+        template <typename TriggerAcc, typename HitsAcc, typename Particle>
+        bool deal_later(const TriggerAcc& trigger, const HitsAcc& hits, const std::array<double, 3>& from, Particle& p) {
+            const std::array<double, 3> to = where(p);
+            if (trigger.far_from_any(from[0], from[1], from[2], to[0], to[1], to[2])) return false;
+            hits.push_back(typename HitsAcc::value_type{from[0], from[1], from[2], &p});
+            return true;
+        }
+
         // w lands on the nodes around x with the B-spline shape function of the
         // strategy order; accumulation semantics (add_back), no implicit zeroing
         template <typename EPart, typename Particle, typename FieldAcc, typename WeightCharge>

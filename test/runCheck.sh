@@ -7,6 +7,8 @@ SKIP_DIRS=${SKIP_DIRS:-""}
 TIMEOUT=${TIMEOUT:-1}
 JOBS=${JOBS:-8}
 
+USE_RUNTIME=$(make -s -C "$SCRIPT_DIR/../runtime" print-use-runtime 2>/dev/null)
+
 if [ -n "${RUNCHECK_SKIP_FILE:-}" ] && [ -z "${RUNCHECK_SKIP_TARGETS:-}" ]; then
     _f="$SCRIPT_DIR/${RUNCHECK_SKIP_FILE}"
     if [ -f "$_f" ]; then
@@ -41,6 +43,11 @@ if [ -n "${RUNCHECK_KEEP_LOGS:-}" ]; then echo "Per-target logs: $results_dir"; 
 echo ""
 
 test_dirs=$(find . -name makefile -exec dirname {} \; | sed 's|^\./||' | sort)
+# The runtime's tests follow the same rules when config.mk has the runtime on (its default): one more
+# directory, its targets being ../runtime/test/<target> in the skip lists
+if [ -z "${1:-}" ] && [ "$USE_RUNTIME" = "1" ] && [ -f "$SCRIPT_DIR/../runtime/test/makefile" ]; then
+    test_dirs="$test_dirs"$'\n'"../runtime/test"
+fi
 
 while read dir; do
     if [ -z "$dir" ]; then

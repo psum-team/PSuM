@@ -28,7 +28,8 @@ USE_EIGEN_SCHURCOMPLEMENT_CPU ?= 1
 USE_SYCL_MULTIGRID_GPU ?= 1
 USE_SYCL_MULTIGRID32F_GPU ?= 1
 
-USE_RUNTIME ?= 0
+# the C-interface runtime (runtime/bin/psumrt.so)
+USE_RUNTIME ?= 1
 # whether pypsum carries its part built on the runtime
 # follows USE_RUNTIME as default
 USE_RUNTIME_PYTHON ?= $(USE_RUNTIME)

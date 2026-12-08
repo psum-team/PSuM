@@ -510,7 +510,7 @@ namespace poisson {
             give_back();
             return refuse(f, PSUM_ERR_UNSUPPORTED, std::string("the solver backend could not be built: ") + e.what());
         } catch (...) {
-            // anything else is the engine's to say, as PSUM_ERR_BACKEND
+            // anything else is the engine's to say, as PSUM_ERR_EXCEPTION
             give_back();
             throw;
         }

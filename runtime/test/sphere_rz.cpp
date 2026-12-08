@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
     psum_engine_t eng = psum_engine_create();
     const double lo[2] = {zlo, 0.0}, hi[2] = {zhi, rhi};
     const int n[2] = {nz, nr};
-    psum_obj_grid_desc g = { .name="g", .dim=2, .lower={lo[0], lo[1]}, .upper={hi[0], hi[1]}, .node_count={n[0], n[1]} }; psum_engine_grid_create(eng, &g);
+    psum_obj_grid_desc g = { .name="g", .dim=2, .lower={lo[0], lo[1]}, .upper={hi[0], hi[1]}, .cell_count={n[0], n[1]} }; psum_engine_grid_create(eng, &g);
     psum_obj_field_desc U = { .name="U", .on_device=1, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE }; psum_engine_field_create(eng, &U, &g);
     psum_obj_field_desc phi = { .name="phi", .on_device=1, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE }; psum_engine_field_create(eng, &phi, &g);
     const int bc[4] = {robin ? PSUM_BC_ROBIN : PSUM_BC_DIRICHLET, PSUM_BC_PERIODIC,

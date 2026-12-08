@@ -72,6 +72,7 @@ source env_load.sh
 **配置项**:
 - 编译器设置: `CXX`, `NVCC`, `ACPP`
 - 功能开关: `USE_EIGEN`, `USE_UMFPACK`, `USE_CUDA` (0=禁用, 1=启用)
+- runtime 开关: `USE_RUNTIME` (置 1 时 build.sh 编译 `runtime/bin/psumrt.so` 并运行测试; 该开关亦会影响pypsum可用功能)
 - CUDA 架构: `CUDA_ARCH` (默认 sm_75)
 - 后端选择: `USE_CUDA_SPARSELU_GPU`, `USE_EIGEN_SPARSELU_CPU`
 - 通用编译选项: `-O3 -std=c++20`
@@ -107,8 +108,10 @@ USE_CUDA := 0       # 如果没有cuda环境，就应当覆盖默认值
 2. 编译序列化压缩对象 (基于LZMA库)
 3. 编译 field solver 后端 (C++/CUDA)
 4. 测试 field solver 组件
-5. 编译 pypsum 序列化模块 (Python/C++ 互操作)
-6. 测试 pypsum 模块互操作性
+5. 编译 runtime 的 `psumrt.so`（C 接口动态库）
+6. 测试 runtime 的 C 接口（test_errors）
+7. 编译 pypsum 序列化模块 (Python/C++ 互操作)
+8. 测试 pypsum 模块互操作性
 
 **使用方法**:
 ```bash
@@ -121,7 +124,7 @@ build.sh 应当在已经创建好 `env_load.sh` 环境变量的情况下运行�
 
 #### runCheck.sh - 冒烟测试脚本
 
-使用`test/runCheck.sh`来进一步确认环境是否配置正确。
+使用`test/runCheck.sh`来进一步确认环境是否配置正确。若 `config.mk` 中 `USE_RUNTIME=1`，脚本最后还会执行runtime中的测试内容。
 
 ---
 
