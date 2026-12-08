@@ -134,6 +134,7 @@ namespace geometry {
             return -1;
         }
 
+        while (true) {
         double t_vec0 = (state.I_here + 1 - state.p1x) / state.dirx;
         double t_vec1 = (state.J_here + 1 - state.p1y) / state.diry;
         double t_vec2 = (state.K_here + 1 - state.p1z) / state.dirz;
@@ -186,7 +187,7 @@ namespace geometry {
             state.last_idx = newIdx;
             return newIdx;
         }
-        return trace_to_idxs_next(state);
+        }
     }
 
     inline bool line_seg_tri_intersect_test(

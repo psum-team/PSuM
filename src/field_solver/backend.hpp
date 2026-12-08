@@ -3,10 +3,16 @@
 
 #include "register/interface.h"
 #include <stdexcept>
+#include <utility>
 
 namespace psum {
 
 namespace field_solver {
+
+class backend_error : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 
 class solver_backend {
     psum_field_solver_handle handle;
@@ -15,7 +21,20 @@ class solver_backend {
     template<typename T>
     void raise_nullptr(T ptr) const {
         if (ptr == nullptr) {
-            throw std::runtime_error("Error: null pointer");
+            throw backend_error("Error: null pointer");
+        }
+    }
+
+    template <typename Call>
+    static decltype(auto) guarded(Call&& call) {
+        try {
+            return call();
+        } catch (const backend_error&) {
+            throw;
+        } catch (const std::exception& e) {
+            throw backend_error(e.what());
+        } catch (...) {
+            throw backend_error("an exception the backend did not describe");
         }
     }
 
@@ -34,9 +53,9 @@ public:
         funcs = get_solver_funcs(kind);
         raise_nullptr(funcs.init);
         raise_nullptr(funcs.free);
-        handle = funcs.init();
+        handle = guarded([&] { return funcs.init(); });
         if (handle == nullptr) {
-            throw std::runtime_error("Error: failed to create solver.");
+            throw backend_error("Error: failed to create solver.");
         }
     }
 
@@ -83,23 +102,23 @@ public:
     }
     inline void set_matrix(unsigned long long n_row, unsigned long long n_col, unsigned long long nnz, unsigned long long* rows, unsigned long long* cols, double* vals) {
         raise_nullptr(funcs.set_matrix);
-        funcs.set_matrix(handle, n_row, n_col, nnz, rows, cols, vals);
+        guarded([&] { funcs.set_matrix(handle, n_row, n_col, nnz, rows, cols, vals); });
     }
     inline void solve(double* b, double* x) {
         raise_nullptr(funcs.solve);
-        funcs.solve(handle, b, x);
+        guarded([&] { funcs.solve(handle, b, x); });
     }
     inline void set_options(const char* options) {
         raise_nullptr(funcs.set_options);
-        funcs.set_options(handle, options);
+        guarded([&] { funcs.set_options(handle, options); });
     }
     inline void set_source_replace(unsigned long long size, unsigned long long* idxs, double* new_values) {
         raise_nullptr(funcs.set_source_replace);
-        funcs.set_source_replace(handle, size, idxs, new_values);
+        guarded([&] { funcs.set_source_replace(handle, size, idxs, new_values); });
     }
     inline void set_source_addback(unsigned long long size, unsigned long long* idxs, double* add_values) {
         raise_nullptr(funcs.set_source_addback);
-        funcs.set_source_addback(handle, size, idxs, add_values);
+        guarded([&] { funcs.set_source_addback(handle, size, idxs, add_values); });
     }
     inline bool is_null() const {
         return handle == nullptr;

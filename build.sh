@@ -19,6 +19,23 @@ echo "=== Testing field solver backends ==="
 cd "${SCRIPT_DIR}/test/field_solver"
 make test
 
+USE_RUNTIME="$(make -s -C "${SCRIPT_DIR}/runtime" print-use-runtime)"
+if [ "${USE_RUNTIME}" = "1" ]; then
+    echo ""
+    echo "=== Building the runtime (psumrt.so) ==="
+    cd "${SCRIPT_DIR}/runtime"
+    make bin/psumrt.so
+
+    echo ""
+    echo "=== Testing the runtime (C interface) ==="
+    cd "${SCRIPT_DIR}/runtime/test"
+    make test_errors
+    ./test_errors
+else
+    echo ""
+    echo "=== Skipping the runtime (USE_RUNTIME=0 in config.mk) ==="
+fi
+
 if [ -z "${PSUM_SKIP_PYTHON:-}" ]; then
     # Keep an existing .pypsum_venv by default (it is reused, not wiped).
     # Set PSUM_FORCE_VENV=1 to rebuild it from scratch.
@@ -37,17 +54,6 @@ if [ -z "${PSUM_SKIP_PYTHON:-}" ]; then
 else
     echo ""
     echo "=== Skipping Python module (PSUM_SKIP_PYTHON is set) ==="
-fi
-
-USE_RUNTIME="$(make -s -C "${SCRIPT_DIR}/runtime" print-use-runtime)"
-if [ "${USE_RUNTIME}" = "1" ]; then
-    echo ""
-    echo "=== Building the runtime (psumrt.so) ==="
-    cd "${SCRIPT_DIR}/runtime"
-    make bin/psumrt.so
-else
-    echo ""
-    echo "=== Skipping the runtime (USE_RUNTIME=1 builds it) ==="
 fi
 
 echo ""

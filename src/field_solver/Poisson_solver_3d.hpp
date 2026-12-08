@@ -138,7 +138,7 @@ public:
             } catch(const std::exception& e) {
                 std::cerr<<"native solving failed"<<std::endl;
                 std::cerr << e.what() << '\n';
-                throw; // Do not report a failed residual gate as a successful solve.
+                throw backend_error(e.what()); // Do not report a failed residual gate as a successful solve.
             }
         } else {
             try {
@@ -146,7 +146,7 @@ public:
             } catch(const std::exception& e) {
                 std::cerr << "backend solving failed" << std::endl;
                 std::cerr << e.what() << '\n';
-                throw;
+                throw backend_error(e.what());
             }
         }
     }

@@ -24,7 +24,7 @@ int main() {
 
     const double lo[1] = {0.0}, up[1] = {length};
     const int nc[1] = {cell_num};
-    psum_obj_grid_desc g = { .name="g", .dim=1, .lower={lo[0]}, .upper={up[0]}, .node_count={nc[0]} }; psum_engine_grid_create(e, &g);
+    psum_obj_grid_desc g = { .name="g", .dim=1, .lower={lo[0]}, .upper={up[0]}, .cell_count={nc[0]} }; psum_engine_grid_create(e, &g);
     psum_obj_field_desc cnt = { .name="cnt", .on_device=1, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE }; psum_engine_field_create(e, &cnt, &g);
     psum_obj_field_desc rho = { .name="rho", .on_device=1, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE }; psum_engine_field_create(e, &rho, &g);
     psum_obj_field_desc phi = { .name="phi", .on_device=1, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE }; psum_engine_field_create(e, &phi, &g);

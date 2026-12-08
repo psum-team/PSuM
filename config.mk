@@ -28,7 +28,8 @@ USE_EIGEN_SCHURCOMPLEMENT_CPU ?= 1
 USE_SYCL_MULTIGRID_GPU ?= 1
 USE_SYCL_MULTIGRID32F_GPU ?= 1
 
-USE_RUNTIME ?= 0
+# the C-interface runtime (runtime/bin/psumrt.so)
+USE_RUNTIME ?= 1
 
 # --------------------------------------------------------------------
 # Load Local User Configuration (may not exist) 尝试加载本地用户配置

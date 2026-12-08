@@ -43,6 +43,7 @@ test_boundary_charge: test_boundary_charge.cpp ../bin/psumrt.so
 	$(CXX) -o test_boundary_charge test_boundary_charge.cpp ../bin/psumrt.so -Wl,-rpath,$(abspath ../bin) -std=c++20 -O2 $(INCLUDES)
 
 # ---------- aggregate ----------
+AGGREGATE_TARGETS = check
 
 check: tsi sheath sphere_rz test_push test_poisson test_body test_errors test_particle_boundary test_boundary_charge
 	./tsi && ./sheath 2000 && ./sphere_rz && ./test_errors && ./test_particle_boundary && ./test_boundary_charge

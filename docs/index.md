@@ -15,6 +15,7 @@ PSuM 的文档按阅读深度分为三层。第一次使用时，建议先跑示
 - [PIC 简介](pic.md)：Particle-in-Cell 方法的基本背景。
 - [PSuM 中的 C++](cpp-in-psum.md)：补充 C++ 模板、lambda 和 SYCL 写法。
 - [编程指南](programming.md)：系统整理 PSuM 的基础 API，包括 tag、粒子容器、场量、边界、求解器等。
+- [Runtime 用户文档](runtime.md)：C 接口的用法。
 
 ### 3. 理解背景和参与开发
 

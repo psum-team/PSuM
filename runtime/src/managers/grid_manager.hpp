@@ -67,7 +67,7 @@ namespace psum_runtime {
             constexpr int N = Obj::Dimension;
             d.dim = N;
             [&]<int... D>(std::integer_sequence<int, D...>) {
-                ((d.node_count[D] = g.template numCells<D>()), ...);
+                ((d.cell_count[D] = g.template numCells<D>()), ...);
                 ((d.lower[D] = g.template lowerBound<D>()), ...);
                 ((d.upper[D] = g.template upperBound<D>()), ...);
             }(std::make_integer_sequence<int, N>{});
@@ -76,7 +76,7 @@ namespace psum_runtime {
         static equality equal(const psum_obj_grid_desc& real, const psum_obj_grid_desc& d) {
             if (real.dim != d.dim) return equality::type_diff;
             for (int i = 0; i < d.dim; i++)
-                if (real.node_count[i] != d.node_count[i] || real.lower[i] != d.lower[i]
+                if (real.cell_count[i] != d.cell_count[i] || real.lower[i] != d.lower[i]
                     || real.upper[i] != d.upper[i]) return equality::value_diff;
             return equality::same;
         }
@@ -86,7 +86,7 @@ namespace psum_runtime {
         static void build(const psum_obj_grid_desc& d, Obj& g) {
             constexpr int N = Obj::Dimension;
             std::vector<double> lo(d.lower, d.lower + N), up(d.upper, d.upper + N);
-            std::vector<int> n(d.node_count, d.node_count + N);
+            std::vector<int> n(d.cell_count, d.cell_count + N);
             g = Obj(lo, up, n);
         }
     };

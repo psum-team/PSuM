@@ -197,7 +197,7 @@ namespace material {
             const int c = claim_named(f, materials_, scalars, claim);
             if (c) return c;
             const int b = build(q, *stl);
-            if (b) return f.report(PSUM_ERR_BACKEND, "the surfaces could not be given to the router");
+            if (b) return f.report(PSUM_ERR_EXCEPTION, "the surfaces could not be given to the router");
             update_set<2>(scalars, fields);   // a NaN parameter is its double's value, as the double stands
             update_set<3>(scalars, fields);
             return PSUM_OK;
@@ -412,12 +412,12 @@ namespace material {
             set_t<Dim>& s = rt.get_material_set();
             s.init(q);
             for (size_t k = 0; k < materials_.size(); k++)          // a material's number is its index
-                if (s.add_material(to_data<Dim>(materials_[k], k, q)) != int(k)) return PSUM_ERR_BACKEND;
+                if (s.add_material(to_data<Dim>(materials_[k], k, q)) != int(k)) return PSUM_ERR_EXCEPTION;
             try {
                 rt.get_trigger().set(triangles, box.lo[0], box.lo[1], box.lo[2], box.hi[0], box.hi[1], box.hi[2], box.cells[0], box.cells[1], box.cells[2]);
                 rt.get_trigger().set_restrict();
             } catch (const std::exception&) {
-                return PSUM_ERR_BACKEND;
+                return PSUM_ERR_EXCEPTION;
             }
             return PSUM_OK;
         }

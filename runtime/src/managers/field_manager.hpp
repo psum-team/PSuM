@@ -122,7 +122,7 @@ namespace psum_runtime {
             for (int i = 0; i < g.dim; i++) {
                 d->lower[i] = g.lower[i];
                 d->upper[i] = g.upper[i];
-                d->node_counts[i] = g.node_count[i] + 1;
+                d->node_counts[i] = g.cell_count[i] + 1;
             }
             return fields_.create(f, d,
                 // resolver handed to the protocol: the grid of the given dim
