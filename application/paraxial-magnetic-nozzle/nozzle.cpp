@@ -77,6 +77,10 @@ template <class T> struct DeviceBuffer {
         if (!v) {
             throw std::bad_alloc();
         }
+        // malloc_device contents are unspecified. The accumulators are only
+        // cleared at the end of each output window, so without this the very
+        // first window would sum on top of leftover memory.
+        q.memset(v, 0, static_cast<size_t>(n) * sizeof(T)).wait();
     }
 
     ~DeviceBuffer() {
@@ -149,7 +153,7 @@ void deposit_charge(ParticleGroup& electrons_group, ParticleGroup& ions_group, d
         g.for_each([&](sycl::handler&) {
             return [=](Particle& p) {
                 double z = (get<property::position>(p).x() - xl) / dx;
-                int j = sycl::min(n - 1, int(z));
+                int j = sycl::clamp(int(z), 0, n - 1);
                 double f = z - j;
                 atomic_value(node_charge[j * ATOM_PAD]).fetch_add(charge * weight * (1 - f));
                 atomic_value(node_charge[(j + 1) * ATOM_PAD]).fetch_add(charge * weight * f);
@@ -208,7 +212,7 @@ void accumulate_moments(ParticleGroup& electrons_group, ParticleGroup& ions_grou
         ParticleGroup& g = s ? ions_group : electrons_group;
         g.for_each([&](sycl::handler&) {
             return [=](Particle& p) {
-                int j = sycl::min(n - 1, int((get<property::position>(p).x() - xl) / dx));
+                int j = sycl::clamp(int((get<property::position>(p).x() - xl) / dx), 0, n - 1);
                 auto v = get<property::velocity>(p);
                 double u = v.x(), w = v.y(), h[] = {1, u, u * u, w, u * u * u, u * w};
                 for (int k = 0; k < 6; ++k) {
