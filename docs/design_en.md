@@ -405,196 +405,25 @@ Writing material sets is straightforward. PSuM provides a simple `basic_material
 
 ### Collision System Implementation
 
-PSuM's collision module is divided into two categories:
+`particle_collision` provides two entry points. `collision_model<Channels...>` groups gas collision channels. `coulomb_collision_solver` handles Coulomb scattering between charged particles.
 
-- **MCC**: Monte Carlo Collision, handling collisions between particles and background species, e.g. electron-neutral gas collisions.
-- **DPMCC**: Deferred Pairing MCC, handling particle-particle collisions that require explicit pairing, e.g. molecular pair collisions in DSMC.
-
-Both are designed around the principle of "users provide collision models, and the framework handles parallel traversal, context access, and new particle buffering."
-
-#### collision_model and Contexts
-
-`collision_model<CollisionTypes...>` lists unique collision types directly. Each type declares
-`incident_species_tag` and `background_species_tag`; the framework groups channels and selects executors.
-
-| Base markers | Channel type | Callbacks |
+| Process | Model inputs | Execution |
 | --- | --- | --- |
-| None | Ordinary MCC | `collide` |
-| `reaction_collision_tag` | Reactive MCC | `collide` |
-| `deferred_pairing_collision_tag` | Ordinary DPMCC | `request_probability`, `pair_collision_cross_section` and `pair_collide` |
-| Both | Reactive DPMCC | `request_probability`, `pair_collision_cross_section` and `pair_collide` |
+| Direct MCC | Background density and single-particle cross section | Sample each incident particle, for example for electron-impact excitation |
+| Deferred pairing MCC (DPMCC) | Request probability, background particles and density, pair cross section | Match particles in the same cell before sampling a collision, as in molecular DSMC |
+| Coulomb collisions | Particle group, mass, charge and temperature field per species | Pool electrons and ions by role, pair within cells and apply Nanbu scattering |
 
-Reaction channels must declare `consumed_species_tags` and `product_species_tags` as `std::tuple` types.
-MCC can consume the incident species. DPMCC can consume the species of either pair endpoint.
-Products may be separate species. Use `std::tuple<>` for an empty declaration.
+One `collision_model` can mix direct MCC and DPMCC channels. Each channel declares its incident and background species and defines the cross section and particle updates. `species_contexts` binds groups and density fields, `collision_channel_contexts` manages deferred requests, and `context_composition` combines them into `ctx`.
 
-Collision contexts are organized by role under `src/particle_collision/context/`.
-
-- `species_context` binds a species' particle group and required density field for either collision role. Its pairing view uses the group's current base address and slot extent.
-- `species_contexts<Model, PG, Field>` binds all species at construction in `Model::species_tuple` order and checks each remaining particle group against the first group's queue. Species used as a background by any channel require a density field. Other species only require a particle group. Declared product species receive a product buffer.
-- `collision_channel_context` owns a deferred channel's request buffer. `collision_channel_contexts` collects them by collision type.
-- `tagged_context` binds resources to tags. `context_composition` combines contexts so kernels can access each resource with `ctx_acc.get<Tag>()`.
-
-Once a reaction channel is selected, its tags determine which insertion and erasure methods its callback can use.
-`ctx.template insert_particle<ProductTag>(p)` appends a product to that species' buffer.
-An MCC reaction calls `ctx.template erase_particle<IncidentTag>()` to remove the current particle.
-A DPMCC reaction calls `ctx.template erase_particle<IncidentTag>(pair.first)` or `ctx.template erase_particle<BackgroundTag>(pair.second)`.
-Each call requests one endpoint and records the request only if the pointer identifies a particle of that species in the current pair.
-Both endpoints of a same-species pair use the same species tag. Deletion takes effect when the callback returns,
-and repeated requests for the same particle record one slot.
-
-The complete entry point is `execute_collision_model<Model>(ctx, dt)`. Its incident pass (`execute_incident_collisions<Model::collision_types_tuple>(ctx, dt)`) visits each incident species and runs its collision channels.
-The complete collision step visits each incident species once. Each particle executes MCC before generating all DPMCC requests from its updated state. Background batches filter invalid requests and recount them before pairing, with at most two segments per batch: all same-species channels first, then all cross-species channels, waiting for each segment to finish. All products are inserted after all batches finish and become available for collisions in the next step.
-
-Request and product buffers start with 8192 slots by default and retain their capacity. Each reservation adds the entries already in the buffer to the following estimates, where N counts live incident particles.
-
-- At the start of a step, each DPMCC channel reserves `min(N, ceil(1.5 × P × N))` new request slots. Host reservation and device sampling must obtain the same finite step probability P in [0, 1] from `request_probability(ctx)`.
-- Before processing an incident species, direct MCC reserves `ceil(N / 10)` times the sum of the maximum yields of its groups. Direct channels with the same incident and background species form a group. At most one channel fires per group.
-- Before pairing each DPMCC segment, multiply each channel's queued request count by its maximum yield per event and sum the results to reserve product storage.
-
-Compute yields independently for each product species. Callbacks must respect the insertion limits declared by `product_species_tags`. For example, `tuple<Electron, Electron>` allows up to two new electrons. Both the 1.5× request margin and the 10% direct MCC reservation are estimates. An overflow raises an exception without rolling back previous collision actions. Product insertion reuses invalid slots before growing the destination particle group.
-
-Same-species incident marks are owned by the species context, allocated lazily when a same-species segment has pending requests, and reused with approximately 1.5x growth. Each nonempty same-species segment clears the current extent before filtered requests mark their endpoints; subsequent channels share the marks without clearing again. Storage lives until the species context is destroyed and is not part of its device accessor. Cross-species-only and pure MCC models allocate no marks.
-The framework provides template metaprogramming tools for iterating over provided type tuples, allowing declarative model definitions.
-
-The flow of a single MCC execution is:
+Each call to `execute_collision_model<Model>(ctx, dt)` runs these stages in order.
 
 ```text
-1. Execute for_each on the incident species' particle_group
-2. In the kernel, interpolate background density and compute collision probability
-3. Randomly select a specific collision channel
-4. Modify the current particle, or push_back new particles to a species buffer
-5. After all collisions finish, flush_product_buffers batch-inserts buffer contents back into particle_group
+1. Visit incident particles. Run direct MCC, then generate DPMCC requests from the updated state.
+2. Pair by background species. Process same-species requests before cross-species requests.
+3. Insert products after all batches finish. New particles participate from the next step.
 ```
 
-The buffer's existence is important.
-You cannot directly insert new particles into `particle_group` on the device side.
-`device_vector` supports device-side `push_back` and can serve as a temporary buffer.
-
-#### Deferred Pairing and pairing_engine
-
-Some collisions cannot be handled by examining just one particle and a background field — a second real particle must be found as the collision partner.
-DPMCC handles this class of problems through "deferred pairing."
-
-A deferred pairing collision type inherits from `deferred_pairing_collision_tag`.
-
-DPMCC requires request_probability(ctx) -> double,
-pair_collision_cross_section(pair,ctx) -> double (physical cross section in m^2),
-and pair_collide(pair,ctx) -> void. It no longer uses the single-particle
-collision_cross_section(v2) callback; MCC retains that interface.
-
-Request probabilities are absolute per-channel probabilities. They must be finite
-and nonnegative, and their sum within a sampling group must not exceed one.
-The remaining probability means no request. The full collision step throws during host reservation if a channel probability is nonfinite or outside [0, 1]. If valid channel probabilities sum to more than one, the device sampler skips the group.
-The sampler uses the supplied probability directly. A constant probability such as 0.25 also samples stationary incidents. Host reservation, device sampling and pair acceptance must obtain the same value from `request_probability(ctx)` during a step.
-
-After pairing, the framework computes
-p = factor * sigma * |v_first - v_second| * n_background * dt / request_probability,
-where factor is 0.5*(N-1)/N for same-species channels and 1 otherwise; self
-collisions are skipped for N below 2. All species use the same physical coordinate convention for particle positions.
-Request binning, background particle binning, and density interpolation use the
-background species projection. Density is sampled at the incident position.
-The cross-section callback must not include this factor, density, dt, or proposal
-correction. Existing invalid-probability warnings and clipping above one remain;
-invalid cross sections are warned about and rejected. This adds no M/K correction.
-
-`collision_channel_contexts` filters these types from the `collision_model` and prepares a buffer keyed by each collision type.
-
-The execution flow is:
-
-```text
-1. When an incident particle triggers a deferred collision, write {uint32_t cell ID, {&p, nullptr}} to the DPMCC buffer
-2. pairing_engine maps these requests to partitions based on the spatial grid
-3. Traverse background particles, claim requests in each partition, and fill the second endpoint with the selected background particle pointer
-4. Compute acceptance from the physical pair cross section, sample it without endpoint locks, and call pair_collide only on acceptance
-```
-
-Each DPMCC background species owns one pairing engine in its species context, shared by its two segments.
-The background's density field defines its pairing grid. Requests from one incident
-particle can therefore carry different cell IDs for different backgrounds. Each
-background batch uses its own engine and partition data.
-Each channel keeps its request buffer. A segment numbers its original requests consecutively
-and supports fewer than 2^32 requests. A device scan computes the inclusive ends of the
-cell partitions. Each partition stores only 32-bit request indices. Scatter decrements the
-per-cell counts to zero so they can serve as tickets during background traversal.
-Valid background particles inside the grid attempt to claim requests directly, without reading density or applying a random participation gate.
-
-Background traversal uses the restored four-round Feistel index permutation,
-with cycle walking over the raw particle extent. Each segment draws a random
-seed on the host using std::random_device, independently of particle RNG streams.
-Both groups keep endpoint addresses and slot identities stable until all background
-batches finish. Manual callers must wait for all pending requests involving a group
-before reserving, reordering, or reusing its slots.
-Request tickets are used directly; there is no per-cell request permutation.
-Randomized background traversal does not establish uniform sampling of the request
-queue prefix. Unmatched requests due to insufficient backgrounds are skipped without
-probability compensation. Excluding the incident set reduces the available
-same-species background pool; scatter order can affect which requests are matched.
-
-Species contexts allocate a uint32_t cell-centered particle-count field only when
-the model contains a same-species DPMCC channel for that species. It uses the
-species density grid and is cleared before request generation. Inside the unique
-self-channel group, each live in-grid particle is counted once after MCC and before
-request sampling, including particles that emit no request. The completed field
-is read during collision acceptance. It is a request-time snapshot, not updated
-for later DPMCC consumption or final product insertion. Cross-species-only DPMCC
-and pure MCC allocate no count field. Tests calling low-level self-collision
-execution directly must supply counts. This finite-population factor does not
-compensate for background shortages or partner-selection bias; density and count
-snapshots must be consistent before claiming unbiased probabilities.
-
-After filtering invalid requests, each same-species segment marks the union of
-incident endpoints from all its channels. The remaining valid particles form the
-background set. A reusable byte array indexed by raw particle slot is owned by the species
-context. The segment clears its active extent and marks each live request during counting.
-All marking finishes before background traversal. Normal request generation emits at most one same-species
-request per incident particle. Each background particle claims at most one request,
-so endpoints are disjoint within and across channels. Manual requests must also
-have unique incident endpoints across the segment. There are no endpoint locks,
-atomic reservations, or unlock operations, and no persistent lock resource.
-
-For unified cross-species channels, the standard request generator emits at most
-one request per incident particle per background group. Each background endpoint
-is selected at most once across all channels in the segment. Each eligible background particle takes one ticket in its cell, across all channels.
-The engine finds the channel from its request-number bounds, then writes the
-background pointer into the original buffer using a compile-time channel index.
-Rejection leaves the pair spent for this segment. A single collision kernel traverses
-the original buffers and skips entries without a background pointer. The next segment
-filters requests after the previous segment completes. Empty segments skip partitioning
-and execution. Request cells are recorded during generation and remain fixed for pairing.
-species_contexts rejects distinct species tags bound to the same particle group
-with invalid_argument during construction, before creating species resources.
-This covers incident, background, and product tags, including pure MCC models.
-Multiple channels may use the same species tag; its same-species channels use
-one joint incident set. Execution has no duplicate-binding check, serial flag, or
-serial fallback.
-
-Channel bindings require a collision-body factory. Pairing always filters invalid
-requests, recounts, and executes collisions; there is no pairing-only result-export
-path. The original buffers are cleared after execution. Request generation only appends to the buffer; it does not count
-requests by cell or require a separate preparation call. For nonempty input, deal
-clears the cell counts, filters invalid requests, and counts live requests before mapping.
-Product buffers reserve capacity before collisions; flushing inserts and clears
-them without an occupancy-triggered capacity doubling.
-All same-species channels run in the first segment using the joint incident set.
-Surviving particles can participate in cross-species collisions in the second
-segment. Roles are rebuilt from filtered requests on each batch, so old marks
-cannot restrict a later batch or a resized particle group.
-
-The partition follows existing requests; it adds no random split and does not
-change request probabilities. The framework applies the finite-population factor
-during collision acceptance. For a cell with N valid particles and R same-species requests,
-at most min(R,N-R) pairs can form. If every particle requests, no background
-candidate remains and no pair forms. There is no K counter or probability
-compensation for unmatched requests.
-
-Low-level foundation::execute_pair callers must supply disjoint endpoints within
-each parallel execution. Cross-species requests must also use distinct particle
-groups. The host context must not be mutated or rebound while kernels use its
-views. Concurrent independent contexts accessing the same particles require
-additional coordination.
-
-This module also provides many metaprogramming tools.
+See [Particle Collision System Design](detailed_design/particle_collision_en.md) for channel examples, sampling equations, buffer management and the Coulomb solver.
 
 ### Utility: Random Numbers
 
