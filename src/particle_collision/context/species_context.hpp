@@ -244,6 +244,18 @@ struct species_context {
         auto& particles=get_group();
         const size_t count=buffer.size();
         if(count==0)return;
+        // All pair pointers have expired. Count reusable holes only when the
+        // append might exceed capacity, avoiding a size read on the fast path.
+        const size_t capacity=particles.capacity();
+        if(count>capacity-particles.extent()) {
+            const size_t live=particles.size();
+            if(count>capacity-live) {
+                if(count>SIZE_MAX-live)throw std::length_error("collision product insertion overflow");
+                // Avoid a full doubling and amortize repeated small appends.
+                const size_t slack=std::min(capacity/32,size_t{1}<<20);
+                particles.reserve(std::max(live+count,capacity+slack));
+            }
+        }
         particles.insert(buffer);
         buffer.clear();
     }
@@ -275,7 +287,7 @@ private:
 
     static buffer_type make_buffer(const ParticleGroupType& particles) {
         if constexpr(WithProductBuffer)
-            return product_buffer_type(particles.get_content().get_queue(),std::max(size_t{8192},size_t(particles.size()*.2)));
+            return product_buffer_type(particles.get_content().get_queue());
         else return {};
     }
 };

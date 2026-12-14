@@ -485,7 +485,21 @@ void test_grouped_product_capacity() {
         get<velocity>(initial[i])=Eigen::Vector3d(i%2?2:1,0,0);
         get<random_seed>(initial[i])=i%2?1000u:12345u;
     }
-    electrons.insert(initial);
+    electrons.insert<false>(initial);
+    constexpr size_t live_count=Deferred?count:50001;
+    if constexpr(!Deferred) {
+        // The extra live particles are stationary. The trailing invalid slots do not count.
+        particle stationary=initial.front();
+        get<velocity>(stationary).setZero();
+        electrons.insert<false>(std::vector<particle>(live_count+20000-count,stationary));
+        auto* data=electrons.get_content().data();
+        electrons.for_each([&](sycl::handler&) {
+            return [=](particle& p) {
+                if(&p-data>=live_count)ParticleGroup::validator::make_invalid(p);
+            };
+        });
+        assert(electrons.size()==live_count && electrons.extent()==live_count+20000);
+    }
     auto background=initial;
     for(auto& item:background)get<velocity>(item).setZero();
     atoms.insert(background);
@@ -502,11 +516,13 @@ void test_grouped_product_capacity() {
     context_composition ctx{species,channels};
     execute_collision_model<Model>(ctx,1);
     // Each half selects a different channel; newly inserted electrons wait until the next step.
-    assert(electrons.size()==count+3*count/2);
+    assert(electrons.size()==live_count+3*count/2);
     assert(ions.size()==3*count/2);
-    // Each product takes its own maximum, not the sum or one chosen channel.
-    assert(species.template get<species_tags::electron>().buffer.capacity()==2*count);
-    assert(species.template get<species_tags::Xenon_pos_1>().buffer.capacity()==2*count);
+    // Direct MCC reserves ceil(50001/10) times the group maximum of two.
+    // The 7500 products in the deferred case fit the initial allocation.
+    constexpr size_t capacity=Deferred?8192:10002;
+    assert(species.template get<species_tags::electron>().buffer.capacity()==capacity);
+    assert(species.template get<species_tags::Xenon_pos_1>().buffer.capacity()==capacity);
     assert(species.template get<species_tags::electron>().buffer.size()==0);
     assert(species.template get<species_tags::Xenon_pos_1>().buffer.size()==0);
 }

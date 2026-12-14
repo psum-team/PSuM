@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <random>
 #include <stdexcept>
@@ -24,6 +25,17 @@ namespace psum::particle_collision {
         template<class Group>
         using mcc_group=std::bool_constant<!std::is_base_of_v<
             deferred_pairing_collision_tag,std::tuple_element_t<0,Group>>>;
+
+        // Direct MCC has no request list. One channel can fire per group, and
+        // different groups can each produce particles for the same destination.
+        template<class Product,class Groups>
+        inline constexpr size_t direct_product_count=[] {
+            size_t count=0;
+            tag::foundation::for_each_type<Groups>([&]<class Group> {
+                count+=max_product_count<Product,Group>;
+            });
+            return count;
+        }();
     }
 
     // Execute MCC before generating all DPMCC requests for each particle.
@@ -43,6 +55,23 @@ namespace psum::particle_collision {
             using stages=tag::foundation::partition_tuple<groups,foundation::mcc_group>;
             using ordered_groups=decltype(std::tuple_cat(
                 std::declval<typename stages::matched>(),std::declval<typename stages::remaining>()));
+            using products=typename foundation::collision_model_types<CollisionTypes>::product_tuple;
+            // Estimate that 10% of the incident particles will produce products, rounded up.
+            // This estimate can be exceeded; the product buffer still checks for overflow.
+            auto estimated_mcc_incidents=[](size_t count) { return count/10+(count%10!=0); };
+            tag::foundation::for_each_type<products>([&]<class Product> {
+                constexpr size_t yield=foundation::direct_product_count<Product,typename stages::matched>;
+                if constexpr(yield>0) {
+                    auto& buffer=ctx.template get<Product>().buffer;
+                    const size_t pending=buffer.size();
+                    if(estimated_mcc_incidents(group.extent())>(buffer.capacity()-pending)/yield) {
+                        const size_t estimated=estimated_mcc_incidents(group.size());
+                        if(estimated>(std::numeric_limits<size_t>::max()-pending)/yield)
+                            throw std::length_error("MCC product capacity overflow");
+                        buffer.reserve(pending+estimated*yield);
+                    }
+                }
+            });
             group.for_each([&](sycl::handler& h) {
                 auto acc=ctx.get_access(h);
                 return [=](particle& p) {
@@ -114,6 +143,11 @@ namespace psum::particle_collision {
                     request_counts::clear(engine,sizes.has_value(),buffers);
                     return;
                 }
+
+                // Reuse the counters already read for this segment. Reserve before
+                // capturing any product accessors in the collision kernel.
+                if constexpr(requires { segment.collision_args.reserve_products(offsets); })
+                    segment.collision_args.reserve_products(offsets);
 
                 // Flat request numbers address the original channel buffers without copying them.
                 const std::array inputs{std::get<I>(channels).buffer.data()...};
@@ -266,7 +300,39 @@ namespace psum::particle_collision {
 
             struct acc_type : ContextType::acc_type { double dt; };
             template<class ResourceTag> decltype(auto) get(){return resources.template get<ResourceTag>();}
+            template<class ResourceTag> const auto& get() const {return resources.template get<ResourceTag>();}
             acc_type get_access(sycl::handler& h){return {resources.get_access(h),dt};}
+        };
+
+        template<class ContextType,class... Collision>
+        struct pairing_arguments {
+            collision_step_context<ContextType>& step;
+
+            void reserve_products(const std::array<size_t,sizeof...(Collision)+1>& offsets) const {
+                using products=typename collision_model_types<std::tuple<Collision...>>::product_tuple;
+                tag::foundation::for_each_type<products>([&]<class Product> {
+                    auto& buffer=step.template get<Product>().buffer;
+                    // Include direct MCC products and products of earlier segments.
+                    size_t required=buffer.size();
+                    size_t index=0;
+                    auto add=[&]<class Channel> {
+                        const size_t requests=offsets[index+1]-offsets[index];
+                        ++index;
+                        constexpr size_t yield=max_product_count<Product,std::tuple<Channel>>;
+                        if constexpr(yield>0) {
+                            if(requests>(std::numeric_limits<size_t>::max()-required)/yield)
+                                throw std::length_error("DPMCC product capacity overflow");
+                            required+=requests*yield;
+                        }
+                    };
+                    (add.template operator()<Collision>(),...);
+                    buffer.reserve(required);
+                });
+            }
+
+            auto operator()(sycl::handler& h) const {
+                return std::tuple{step.get_access(h),sycl::stream(1024,128,h)};
+            }
         };
 
         template<bool CheckValidity,class ContextType,class... Collision>
@@ -279,10 +345,8 @@ namespace psum::particle_collision {
                         return pair_collision_body<Channel,CheckValidity>(h,step);
                     });
             };
-            auto collision_args=[&step](sycl::handler& h) {
-                return std::tuple{step.get_access(h),sycl::stream(1024,128,h)};
-            };
-            return pairing_segment{std::tuple{bind.template operator()<Collision>()...},collision_args};
+            return pairing_segment{std::tuple{bind.template operator()<Collision>()...},
+                pairing_arguments<ContextType,Collision...>{step}};
         }
 
         template<class BackgroundTag,class ContextType,class... Collision>
@@ -322,36 +386,21 @@ namespace psum::particle_collision {
         };
 
         using products=typename foundation::collision_model_types<all_channels>::product_tuple;
-        tag::foundation::for_each_type<products>([&]<class ProductTag> {
-            auto& buffer=ctx.template get<ProductTag>().buffer;
-            const size_t pending=buffer.size();
-            auto required_capacity=[&](auto count) {
-                size_t required=pending;
-                // A particle selects at most one channel per group; distinct groups accumulate.
-                tag::foundation::for_each_type<incidents>([&]<class IncidentTag> {
-                    using groups=typename foundation::incident_collision_groups<IncidentTag,all_channels>::type;
-                    tag::foundation::for_each_type<groups>([&]<class Channels> {
-                        constexpr size_t products_per_event=foundation::max_product_count<ProductTag,Channels>;
-                        if constexpr(products_per_event>0)
-                            required+=count.template operator()<IncidentTag>()*products_per_event;
-                    });
-                });
-                return required;
-            };
-            auto extent=[&]<class Tag> { return ctx.template get<Tag>().get_group().extent(); };
-            if(required_capacity(extent)>buffer.capacity())
-                buffer.reserve(required_capacity(initial_count));
-        });
-
+        foundation::collision_step_context<ContextType> step{ctx,dt};
         auto reserve_requests=[&]<class Channel>(size_t pending) {
             using incident_tag=foundation::incident_species_of<Channel>;
             auto& buffer=ctx.template get<Channel>().buffer;
-            const size_t capacity=buffer.capacity();
-            // Extent is a host-only upper bound; count live particles only if it does not fit.
-            if(pending+ctx.template get<incident_tag>().get_group().extent()<=capacity)return;
-            const size_t required=pending+initial_count.template operator()<incident_tag>();
-            if(required>capacity)
-                buffer.reserve(std::max(required,capacity+capacity/2));
+            // Use the same step-constant probability as the device sampler.
+            // The 50% margin is statistical; overflow checks remain mandatory.
+            const double p=Channel::request_probability(std::as_const(step));
+            if(!std::isfinite(p) || p<0 || p>1)
+                throw std::invalid_argument("invalid DPMCC request probability");
+            const size_t n=initial_count.template operator()<incident_tag>();
+            // Each live incident can emit at most one request into this channel.
+            const size_t slots=p>=2.0/3.0 ? n : static_cast<size_t>(std::ceil(1.5*p*n));
+            if(slots>std::numeric_limits<size_t>::max()-pending)
+                throw std::length_error("DPMCC request capacity overflow");
+            buffer.reserve(pending+slots);
         };
         [&]<class... Channel>(std::tuple<Channel...>*) {
             using request_counts=foundation::request_count_batch;
@@ -366,7 +415,6 @@ namespace psum::particle_collision {
             }
             (reserve_requests.template operator()<Channel>(ctx.template get<Channel>().buffer.size()),...);
         }(static_cast<collision_types*>(nullptr));
-        foundation::collision_step_context<ContextType> step{ctx,dt};
         execute_incident_collisions<all_channels>(step,dt);
         using backgrounds=typename foundation::collision_model_types<collision_types>::background_tuple;
         tag::foundation::for_each_type<backgrounds>([&]<class BackgroundTag> {

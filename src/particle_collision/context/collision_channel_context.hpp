@@ -60,9 +60,7 @@ namespace psum::particle_collision {
         };
         storage_type objects;
         collision_channel_contexts(sycl::queue q,SpeciesContextType& species)
-            :collision_channel_contexts(q,species,[&]<class SpeciesTag>{
-                return std::max(size_t{8192},size_t(species.template get<SpeciesTag>().get_group().size()*.2));
-            }){}
+            :collision_channel_contexts(q,species,[]<class>{return size_t{8192};}){}
         template<class CapacityGetter> collision_channel_contexts(sycl::queue q,SpeciesContextType& species,CapacityGetter capacity)
             :objects([&]<class... CollisionType>(std::tuple<CollisionType...>*){
                 return storage_type{channel_context_type<CollisionType>{q,

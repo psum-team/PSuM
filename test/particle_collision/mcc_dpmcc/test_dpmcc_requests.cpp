@@ -90,7 +90,7 @@ void test_request_reservation() {
         assert(buffer.size()==0 && !buffer.overflowed());
         for(const auto& value:electrons.get_content().to_host())assert(get<velocity>(value).z()==1);
         if(count<=128)assert(buffer.data()==original && buffer.capacity()==128);
-        else assert(buffer.capacity()>count); // Leave headroom after crossing the old limit.
+        else assert(buffer.capacity()==count); // P=1 is capped at one request per live incident.
     }
     auto* grown=buffer.data();
     const auto capacity=buffer.capacity();
@@ -112,6 +112,42 @@ void test_request_reservation() {
     electrons.clear();
     execute_collision_model<Model>(ctx,1);
     assert(buffer.size()==0 && buffer.capacity()==capacity);
+}
+
+struct step_probability_channel : manual_electron_channel {
+    static double request_probability(const auto& step) { return step.dt; }
+};
+
+void test_probability_reservation() {
+    sycl::queue q;
+    ParticleGroup electrons(q),atoms(q);
+    particle p{};
+    get<position>(p)=Eigen::Vector3d(0.5,0.5,0);
+    get<velocity>(p)=Eigen::Vector3d(1,0,0);
+    std::vector<particle> initial(50001,p);
+    for(size_t i=0;i<initial.size();++i)get<random_seed>(initial[i])=uint32_t((i+1)*2654435761u);
+    electrons.insert<false>(initial);
+    field::grid2D grid({0.,0.},{1.,1.},{1,1});
+    Field density(q,grid);
+    density.setConstant(0);
+    using Model=collision_model<step_probability_channel>;
+    struct Binding { ParticleGroup* group; Field* density; };
+    species_contexts<Model,ParticleGroup,Field> species{
+        Binding{&electrons,nullptr},Binding{&atoms,&density}};
+    collision_channel_contexts<Model,ParticleGroup,decltype(species)> channels(q,species);
+    context_composition ctx{species,channels};
+    auto& buffer=channels.get<step_probability_channel>().buffer;
+    assert(buffer.capacity()==8192);
+    buffer.copy({{0,{electrons.get_content().data(),nullptr}}});
+    execute_collision_model<Model>(ctx,0.125);
+    assert(buffer.capacity()==9377); // One pending request + ceil(50001 * 1.5 / 8).
+    assert(buffer.size()==0 && !buffer.overflowed());
+    execute_collision_model<Model>(ctx,0.001);
+    assert(buffer.capacity()==9377);
+    bool invalid=false;
+    try { execute_collision_model<Model>(ctx,1.01); }
+    catch(const std::invalid_argument&) { invalid=true; }
+    assert(invalid && buffer.capacity()==9377);
 }
 
 void test_pairing_storage_growth() {
@@ -692,6 +728,7 @@ int main() {
     test_pairing_storage_growth();
     test_each_background_uses_its_own_grid();
     test_request_reservation();
+    test_probability_reservation();
     test_particle_counts_after_mcc();
     test_explicit_request_probabilities();
     test_pair_cross_section_probability<false>();

@@ -445,8 +445,15 @@ and repeated requests for the same particle record one slot.
 
 The complete entry point is `execute_collision_model<Model>(ctx, dt)`. Its incident pass (`execute_incident_collisions<Model::collision_types_tuple>(ctx, dt)`) visits each incident species and runs its collision channels.
 The complete collision step visits each incident species once. Each particle executes MCC before generating all DPMCC requests from its updated state. Background batches filter invalid requests and recount them before pairing, with at most two segments per batch: all same-species channels first, then all cross-species channels, waiting for each segment to finish. All products are inserted after all batches finish and become available for collisions in the next step.
-Product reservation reuses the sampling groups: channels with the same incident species, background species, and MCC/DPMCC kind belong to one group. For each product species, take the largest per-event count within each group, multiply by the initial incident population, and sum across groups plus existing buffered products. Repeated product_species_tags entries declare the maximum insertions of that species per event; tuple<Electron, Electron> declares up to two new electrons. Maxima are taken independently for each product, and MCC and DPMCC groups accumulate separately. This estimate covers normally generated requests, not manually preloaded requests. Callbacks must respect their declared limits; there is no new per-event insertion counter, and buffer overflow checks remain. Reservation counts are read lazily once per incident species before collisions and reused by product and request reservation through a local host cache. The cache is rebuilt each step and is never used for request validity filtering.
-Request reservation first uses the host-side extent() as an upper bound on new requests, plus pending requests. If that fits, no live population count is read back. Otherwise it reads and reuses the initial-count cache above, growing only when necessary to max(required, capacity + capacity/2). Existing capacity is retained; this growth policy applies only to request buffers, not product reservation.
+
+Request and product buffers start with 8192 slots by default and retain their capacity. Each reservation adds the entries already in the buffer to the following estimates, where N counts live incident particles.
+
+- At the start of a step, each DPMCC channel reserves `min(N, ceil(1.5 × P × N))` new request slots. Host reservation and device sampling must obtain the same finite step probability P in [0, 1] from `request_probability(ctx)`.
+- Before processing an incident species, direct MCC reserves `ceil(N / 10)` times the sum of the maximum yields of its groups. Direct channels with the same incident and background species form a group. At most one channel fires per group.
+- Before pairing each DPMCC segment, multiply each channel's queued request count by its maximum yield per event and sum the results to reserve product storage.
+
+Compute yields independently for each product species. Callbacks must respect the insertion limits declared by `product_species_tags`. For example, `tuple<Electron, Electron>` allows up to two new electrons. Both the 1.5× request margin and the 10% direct MCC reservation are estimates. An overflow raises an exception without rolling back previous collision actions. Product insertion reuses invalid slots before growing the destination particle group.
+
 Same-species incident marks are owned by the species context, allocated lazily when a same-species segment has pending requests, and reused with approximately 1.5x growth. Each nonempty same-species segment clears the current extent before filtered requests mark their endpoints; subsequent channels share the marks without clearing again. Storage lives until the species context is destroyed and is not part of its device accessor. Cross-species-only and pure MCC models allocate no marks.
 The framework provides template metaprogramming tools for iterating over provided type tuples, allowing declarative model definitions.
 
@@ -478,10 +485,8 @@ collision_cross_section(v2) callback; MCC retains that interface.
 
 Request probabilities are absolute per-channel probabilities. They must be finite
 and nonnegative, and their sum within a sampling group must not exceed one.
-The remaining probability means no request. Invalid groups generate no requests;
-the framework does not normalize weights or multiply proposals by speed, density,
-or dt. A constant return value such as 0.25 also samples stationary incidents.
-After pairing, the executor calls the selected channel’s request_probability(ctx) again. The model must return the same value at both stages of a step, using constants or context data held fixed during the step.
+The remaining probability means no request. The full collision step throws during host reservation if a channel probability is nonfinite or outside [0, 1]. If valid channel probabilities sum to more than one, the device sampler skips the group.
+The sampler uses the supplied probability directly. A constant probability such as 0.25 also samples stationary incidents. Host reservation, device sampling and pair acceptance must obtain the same value from `request_probability(ctx)` during a step.
 
 After pairing, the framework computes
 p = factor * sigma * |v_first - v_second| * n_background * dt / request_probability,
