@@ -81,6 +81,8 @@ namespace sycl_multigrid32f_gpu {
         multigrid::sycl_vector<double>::default_queue_ = &ctx->queue;
         multigrid::sycl_vector<float>::default_queue_ = &ctx->queue;
 
+        if (static_cast<long long>(ctx->I) * ctx->J * ctx->K != A.rows())
+            throw std::invalid_argument("sycl_multigrid32f_gpu: grid dimensions do not match matrix");
         auto transfers = multigrid::get_structured_transfers(ctx->I, ctx->J, ctx->K, ctx->depth);
         ctx->core.setup(A, transfers.restriction, transfers.interpolation);
         // Use the same queue and stencil decomposition as the V-cycle operators.

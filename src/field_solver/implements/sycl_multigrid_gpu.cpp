@@ -76,6 +76,8 @@ namespace sycl_multigrid_gpu {
 
         multigrid::sycl_vector<double>::default_queue_ = &ctx->queue;
 
+        if (static_cast<long long>(ctx->I) * ctx->J * ctx->K != A.rows())
+            throw std::invalid_argument("sycl_multigrid_gpu: grid dimensions do not match matrix");
         auto transfers = multigrid::get_structured_transfers(ctx->I, ctx->J, ctx->K, ctx->depth);
         ctx->core.setup(A, transfers.restriction, transfers.interpolation);
         ctx->core.set_relax_counts(ctx->pre_relax, ctx->post_relax);

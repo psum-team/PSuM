@@ -179,6 +179,7 @@ private:
         cusparseSpSV_analysis(handle_, CUSPARSE_OPERATION_NON_TRANSPOSE,
                               &alpha_, mat_a_, vec_b_, vec_x_, CUDA_R_64F,
                               CUSPARSE_SPSV_ALG_DEFAULT, descr_, d_buffer_);
+        cudaStreamSynchronize(associated_stream_);
     }
 
     template<typename MatrixType>
