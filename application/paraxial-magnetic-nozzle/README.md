@@ -48,10 +48,25 @@ Run with `PSUM_NOZZLE_PROFILE=1` to print per-phase timing
 The 200-step run is a smoke test, not a steady-state test.
 
 To run a production case, choose a mode and scan value from the table and give
-a new output directory. Omit the optional step count to use 3,000,000 steps;
-if specified, it must be a multiple of 10 between 10 and 3,000,000.
-For example, `./nozzle source 0.05 run_source`. Existing directories are not
-overwritten.
+a new output directory. Omit the optional step count to use the production
+default for that mode. An explicit count must be a multiple of 10 between
+10 and 3,000,000. Existing output directories are not overwritten.
+
+```bash
+ACPP_VISIBILITY_MASK=omp ./nozzle collision 1000 run_collision_1000
+ACPP_VISIBILITY_MASK=omp ./nozzle source 0.05 run_source
+```
+
+The `collision` scan, including the collisionless control, defaults to
+750,000 PIC steps (`dt = 5.9077651e-11 s`, about 44.308 µs). For nonzero
+`p`, it updates Coulomb collisions every 25 PIC steps
+(`dt_coll = 1.4769413e-9 s`); `p = 0` disables collisions. This configuration
+was checked against the archived PIC scan: the physical collision interval
+and duration are nearly the same, although the PIC step count and averaging
+windows differ. It is a reproduction setting, not a collision-step
+convergence guarantee at the highest collisionalities. The `source` and
+`reference` cases retain their finer mode-specific PIC time steps and
+3,000,000-step defaults.
 
 | Mode and scan value | Setup |
 | --- | --- |

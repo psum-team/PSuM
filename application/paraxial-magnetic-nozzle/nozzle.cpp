@@ -32,6 +32,8 @@ constexpr double eps = 8.85e-12;
 constexpr double n0 = 5e15;
 
 constexpr int production_steps = 3000000, output_interval = 200000;
+constexpr int collision_production_steps = 750000;
+constexpr int collision_interval_steps = 25;
 constexpr double capacitance = 5e-8;
 // Stride (in doubles) of the padded atomic reduction arrays. One 8-byte entry
 // per 128-byte cache line: concurrent atomic adds from different threads then
@@ -288,17 +290,19 @@ int run(int argc, char** argv) {
             "usage: nozzle collision|source|reference VALUE NEW_OUTPUT_DIR [steps]");
     }
     const std::string mode = argv[1];
+    const bool collision_scan = mode == "collision";
     const bool localized_source = mode == "source";
     const bool reference = mode == "reference";
     const double scan_value = parse_number(argv[2]);
     const std::set<double> collisions{0, 10, 100, 1000, 1e5, 1e6, 5e6, 1e7, 1e8},
         locations{0, .05, .1, .15};
     if (!((localized_source && locations.count(scan_value)) ||
-          (mode == "collision" && collisions.count(scan_value)) ||
+          (collision_scan && collisions.count(scan_value)) ||
           (reference && scan_value == 0))) {
         throw std::runtime_error("not a paper scan case");
     }
-    const double requested = argc == 5 ? parse_number(argv[4]) : production_steps;
+    const int default_steps = collision_scan ? collision_production_steps : production_steps;
+    const double requested = argc == 5 ? parse_number(argv[4]) : default_steps;
     if (requested < 10 || requested > production_steps || requested != std::floor(requested) ||
         int(requested) % 10) {
         throw std::runtime_error("steps must be a multiple of 10 in [10,3000000]");
@@ -310,8 +314,13 @@ int run(int argc, char** argv) {
     const double Ti = Te / 10;
     const double lambda = std::sqrt(eps * Te / (n0 * e));
     const int n = int((xr - xl) * 1.5 / lambda);
-    const double dx = (xr - xl) / n, dt = .25 * std::min(dx / (2 * std::sqrt(2 * Te * e / me)),
-                                                         std::sqrt(eps * me / (2 * n0 * e * e)));
+    const double dx = (xr - xl) / n;
+    const double transit_dt = dx / (2 * std::sqrt(2 * Te * e / me));
+    const double plasma_dt = std::sqrt(eps * me / (2 * n0 * e * e));
+    // The verified 25-step scan matches the archived physical collision interval
+    // and total duration with a coarser PIC step. Keep the other cases unchanged.
+    const double dt = collision_scan ? std::min(transit_dt, plasma_dt / 3)
+                                     : .25 * std::min(transit_dt, plasma_dt);
     const double weight = n0 * dx / 10000,
                  mean_ion_injection = .5 * n0 * std::sqrt(8 * e * Ti / (M_PI * mi)) * dt / weight;
     const double collision_density_factor = localized_source ? 0 : scan_value;
@@ -323,6 +332,11 @@ int run(int argc, char** argv) {
     sycl::queue q{sycl::property::queue::in_order{}};
     std::cout << q.get_device().get_info<sycl::info::device::name>() << " n=" << n << " dt=" << dt
               << "\n";
+    if (collision_scan) {
+        std::cout << "steps=" << steps << " collision_interval_steps=" << collision_interval_steps
+                  << " collision_dt=" << collision_interval_steps * dt
+                  << (collision_density_factor ? "" : " (collisions disabled)") << "\n";
+    }
     std::ofstream(out / "case.txt")
         << std::setprecision(17) << mode << " " << scan_value << " " << xr << " " << dx << " " << dt
         << " " << weight << " " << Te << " " << xl << "\n";
@@ -343,7 +357,6 @@ int run(int argc, char** argv) {
     // The cache-line padding (ATOM_PAD) keeps atomic contention off shared
     // lines at large particle counts.
     DeviceBuffer<double> charge_dev((n + 1) * ATOM_PAD, q), moment_dev(12 * n * ATOM_PAD, q);
-    q.memset(moment_dev.v, 0, 12 * n * ATOM_PAD * sizeof(double)).wait();
     std::vector<double> node_charge_padded((n + 1) * ATOM_PAD), node_charge(n + 1),
         moment_padded(12 * n * ATOM_PAD), moment_compact(12 * n);
     // Persistent staging for the per-step births: reuse instead of allocating
@@ -409,9 +422,9 @@ int run(int argc, char** argv) {
                        infinity);
         if (profile) t3 = clk::now();
 
-        if (collision_density_factor && step % 100 == 0) {
+        if (collision_density_factor && step % collision_interval_steps == 0) {
             solver.solve(
-                100 * dt,
+                collision_interval_steps * dt,
                 [=](size_t j, size_t count) {
                     return collision_density_factor * weight * count /
                            (dx * .5 * (a[j] + a[j + 1]));
