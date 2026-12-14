@@ -57,21 +57,23 @@ ACPP_VISIBILITY_MASK=omp ./nozzle collision 1000 run_collision_1000
 ACPP_VISIBILITY_MASK=omp ./nozzle source 0.05 run_source
 ```
 
-The `collision` scan, including the collisionless control, defaults to
-750,000 PIC steps (`dt = 5.9077651e-11 s`, about 44.308 µs). For nonzero
-`p`, it updates Coulomb collisions every 25 PIC steps
-(`dt_coll = 1.4769413e-9 s`); `p = 0` disables collisions. This configuration
-was checked against the archived PIC scan: the physical collision interval
-and duration are nearly the same, although the PIC step count and averaging
-windows differ. It is a reproduction setting, not a collision-step
-convergence guarantee at the highest collisionalities. The `source` and
-`reference` cases retain their finer mode-specific PIC time steps and
-3,000,000-step defaults.
+All three cases default to 750,000 PIC steps with the same coarse PIC time
+step (`dt = 5.9077651e-11 s`, about 44.308 µs), which reproduces the archived
+physical durations. For nonzero `p`, the `collision` scan updates Coulomb
+collisions every 25 PIC steps (`dt_coll = 1.4769413e-9 s`); `p = 0` disables
+collisions. This configuration was checked against the archived PIC scan: the
+physical collision interval and duration are nearly the same, although the PIC
+step count and averaging windows differ. It is a reproduction setting, not a
+collision-step convergence guarantee at the highest collisionalities. The
+`source` scan injects 20 electron-proton pairs per PIC step, the same physical
+ionization rate as five pairs per step at the finer legacy step
+(`dt = 1.4772128e-11 s`, 3,000,000 steps). An explicit step count is still
+accepted (a multiple of 10, at most 3,000,000).
 
 | Mode and scan value | Setup |
 | --- | --- |
 | `collision p` | No downstream source; `p = 0, 10, 100, 1000, 1e5, 1e6, 5e6, 1e7, 1e8`. The archived density multiplier `p` gives a reference collisionality of approximately `4.8e-4 × p`. Domain: −0.1 to 0.8 m, 2,344 cells. |
-| `source x` | Collisionless; source centers at `x = 0, 0.05, 0.10, 0.15` m, corresponding to `x/x_R = 0, 0.0417, 0.0833, 0.125`. Five electron–proton pairs per step; axial Gaussian width 0.03 m, truncated to the domain. Domain: −0.15 to 1.2 m, 3,517 cells. |
+| `source x` | Collisionless; source centers at `x = 0, 0.05, 0.10, 0.15` m, corresponding to `x/x_R = 0, 0.0417, 0.0833, 0.125`. 20 electron–proton pairs per step (same physical rate as five pairs per legacy finer step); axial Gaussian width 0.03 m, truncated to the domain. Domain: −0.15 to 1.2 m, 3,517 cells. |
 | `reference 0` | Fig. 5(b) reference case: 300/30 eV electron/ion reference temperatures, −1,300 V initial asymptotic potential, domain −0.6 to 1.8 m. |
 
 The two scans use 30/3 eV electron/ion reference temperatures, a reference

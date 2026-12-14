@@ -1,8 +1,6 @@
 // One-dimensional guiding-centre PIC. All dimensional quantities are SI except eV.
 #include <psum/psum.hpp>
 #include <array>
-#include <chrono>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -31,9 +29,12 @@ constexpr double mi = 1.67e-27;
 constexpr double eps = 8.85e-12;
 constexpr double n0 = 5e15;
 
-constexpr int production_steps = 3000000, output_interval = 200000;
-constexpr int collision_production_steps = 750000;
+constexpr int production_steps = 750000, output_interval = 200000;
+constexpr int max_steps = 3000000;
 constexpr int collision_interval_steps = 25;
+// 5 pairs per original step (dt = 1.4772128e-11 s) scaled by dt_new/dt_old = 4
+// so the physical ionization rate matches the archived source scan.
+constexpr int source_pairs = 20;
 constexpr double capacitance = 5e-8;
 // Stride (in doubles) of the padded atomic reduction arrays. One 8-byte entry
 // per 128-byte cache line: concurrent atomic adds from different threads then
@@ -301,9 +302,8 @@ int run(int argc, char** argv) {
           (reference && scan_value == 0))) {
         throw std::runtime_error("not a paper scan case");
     }
-    const int default_steps = collision_scan ? collision_production_steps : production_steps;
-    const double requested = argc == 5 ? parse_number(argv[4]) : default_steps;
-    if (requested < 10 || requested > production_steps || requested != std::floor(requested) ||
+    const double requested = argc == 5 ? parse_number(argv[4]) : production_steps;
+    if (requested < 10 || requested > max_steps || requested != std::floor(requested) ||
         int(requested) % 10) {
         throw std::runtime_error("steps must be a multiple of 10 in [10,3000000]");
     }
@@ -317,10 +317,9 @@ int run(int argc, char** argv) {
     const double dx = (xr - xl) / n;
     const double transit_dt = dx / (2 * std::sqrt(2 * Te * e / me));
     const double plasma_dt = std::sqrt(eps * me / (2 * n0 * e * e));
-    // The verified 25-step scan matches the archived physical collision interval
-    // and total duration with a coarser PIC step. Keep the other cases unchanged.
-    const double dt = collision_scan ? std::min(transit_dt, plasma_dt / 3)
-                                     : .25 * std::min(transit_dt, plasma_dt);
+    // Coarser PIC step used by all reproductions; it keeps the archived
+    // physical duration (about 44.3 us for the production step count).
+    const double dt = std::min(transit_dt, plasma_dt / 3);
     const double weight = n0 * dx / 10000,
                  mean_ion_injection = .5 * n0 * std::sqrt(8 * e * Ti / (M_PI * mi)) * dt / weight;
     const double collision_density_factor = localized_source ? 0 : scan_value;
@@ -381,10 +380,6 @@ int run(int argc, char** argv) {
     std::vector<Eigen::Matrix<double, probe_count, 1>> probes;
     probes.reserve(probe_steps);
     int samples = 0;
-    const bool profile = std::getenv("PSUM_NOZZLE_PROFILE") != nullptr;
-    std::array<double, 7> phase_times{};
-    int profiled_steps = 0;
-    using clk = std::chrono::steady_clock;
     std::mt19937 seeds(934857);
     psum::random::rander rng(329143);
     std::normal_distribution<double> normal;
@@ -401,8 +396,6 @@ int run(int argc, char** argv) {
         return p;
     };
     for (int step = 1; step <= steps; ++step) {
-        clk::time_point t0, t1, t2, t3, t4, t5, t6, t7;
-        if (profile) t0 = clk::now();
         q.memset(charge_dev.v, 0, (n + 1) * ATOM_PAD * sizeof(double)).wait();
         counters_ptr[1] = 0;
         deposit_charge(electrons_group, ions_group, charge_dev.v, n, xl, dx, weight);
@@ -410,17 +403,14 @@ int run(int argc, char** argv) {
                  (n + 1) * ATOM_PAD * sizeof(double)).wait();
         // Unpack the padded layout for the host Poisson solve.
         for (int j = 0; j <= n; ++j) node_charge[j] = node_charge_padded[j * ATOM_PAD];
-        if (profile) t1 = clk::now();
 
         const double infinity = counters_ptr[0] * e * weight / capacitance;
         // Preserve the archived code's Robin length (outlet minus inlet).
         // The paper writes x_R instead. See README before comparing steady runs.
         field.solve(node_charge.data(), infinity, phi_nodes);
-        if (profile) t2 = clk::now();
 
         push_particles(electrons_group, ions_group, b, phi_nodes, counters_ptr, n, xl, xr, dx, dt,
                        infinity);
-        if (profile) t3 = clk::now();
 
         if (collision_density_factor && step % collision_interval_steps == 0) {
             solver.solve(
@@ -442,7 +432,6 @@ int run(int argc, char** argv) {
                     get<property::velocity>(p) << v.x(), v.y() * v.y() + v.z() * v.z();
                 });
         }
-        if (profile) t4 = clk::now();
 
         if (step % 10 == 0) {
             ++samples;
@@ -451,7 +440,6 @@ int run(int argc, char** argv) {
             }
             accumulate_moments(electrons_group, ions_group, moment_dev.v, n, xl, dx);
         }
-        if (profile) t5 = clk::now();
 
         std::vector<Particle> electrons, ions;
         const int ni =
@@ -463,7 +451,7 @@ int run(int argc, char** argv) {
             electrons.push_back(birth(xl + dx * 1e-4, true, false));
         }
         if (localized_source) {
-            for (int k = 0; k < 5; ++k) {
+            for (int k = 0; k < source_pairs; ++k) {
                 double x;
                 do {
                     x = scan_value + .03 * normal(seeds);
@@ -476,7 +464,6 @@ int run(int argc, char** argv) {
         ion_stage.copy(ions);
         electrons_group.insert<false>(electron_stage);
         ions_group.insert<false>(ion_stage);
-        if (profile) t6 = clk::now();
 
         if (step % 100 == 0 || step == steps) {
             hist << step << ',' << electrons_group.size() << ',' << ions_group.size() << ','
@@ -508,27 +495,6 @@ int run(int argc, char** argv) {
             std::fill(phi_sum.begin(), phi_sum.end(), 0.);
             samples = 0;
         }
-        if (profile) {
-            t7 = clk::now();
-            const double d[7] = {
-                std::chrono::duration<double, std::milli>(t1 - t0).count(),
-                std::chrono::duration<double, std::milli>(t2 - t1).count(),
-                std::chrono::duration<double, std::milli>(t3 - t2).count(),
-                std::chrono::duration<double, std::milli>(t4 - t3).count(),
-                std::chrono::duration<double, std::milli>(t5 - t4).count(),
-                std::chrono::duration<double, std::milli>(t6 - t5).count(),
-                std::chrono::duration<double, std::milli>(t7 - t6).count(),
-            };
-            for (int k = 0; k < 7; ++k) phase_times[k] += d[k];
-            ++profiled_steps;
-        }
-    }
-    if (profile) {
-        const char* names[7] = {"deposit", "poisson", "push", "collide", "moments", "birth", "io"};
-        std::cerr << "profile ms/step (steps=" << profiled_steps << "):";
-        for (int k = 0; k < 7; ++k)
-            std::cerr << ' ' << names[k] << '=' << phase_times[k] / profiled_steps;
-        std::cerr << '\n';
     }
     mas_file probe_file((out / "phi_probes.mas").string(), mas_file::replaceMode);
     save(probe_file, "first_step", steps - probe_steps + 1);
