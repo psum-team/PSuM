@@ -409,52 +409,48 @@ namespace particle_operation_dispatch {
         return drift_one_impl<Universe, Dim, Group, Router>(mng, species_name, grp, k, e_id, dt, deposit_name, &router);
     }
 
-    // ---------- batch append + deposit: candidates are gated first —
+    // ---------- batch inject + deposit: candidates are gated first —
     // survivors are deposited and appended with a single insert;
     // rejects are NOT recorded in the leave buffer (they never entered
     // the species; the caller holds the data and the accepted count)
     template <typename Universe, int Dim, typename Group, typename DField>
-    int inject_batch(serialization::object_manager& mng, const char* species_name,
-                        Group& grp, DField& f,
-                        const constants<typename Group::value_type>& k,
-                        int e_id, size_t count, const double* pos, const double* vel, size_t* accepted) {
+    int inject_device_vector(serialization::object_manager& mng, const char* species_name,
+                             Group& grp, DField& f,
+                             const constants<typename Group::value_type>& k,
+                             int e_id, const psum::particle_container::device_vector<typename Group::value_type>& cvec,
+                             size_t* accepted) {
         using part_t = typename Group::value_type;
-        if (!f.has_grid() || !pos || !vel) return PSUM_ERR_ARG;
+        if (!f.has_grid()) return PSUM_ERR_ARG;
+        const size_t count = cvec.size();
         const auto bnd = bounds_of(f.getGrid());
         sycl::queue q = f.getQueue();
-        std::vector<part_t> cand;
-        cand.reserve(count);
-        for (size_t n = 0; n < count; n++) {
-            part_t p{};   // value-initialised: the properties a build binds start at 0
-            for (int i = 0; i < Dim; i++) {
-                psum::tag::get<pt::position>(p)[i] = pos[n * Dim + i];
-                psum::tag::get<pt::velocity>(p)[i] = vel[n * Dim + i];
-            }
-            cand.push_back(std::move(p));
-        }
         using vec_t = psum::particle_container::device_vector<part_t>;
-        vec_t cvec(q, cand);
-        vec_t keep(q, std::max<size_t>(count, 1));
         switch (e_id) {
 #define PSUM_PD_INJECT_ARM(i)                                                      \
     case i:                                                                        \
         if constexpr (d_combo_ok<i, Dim, DField::Dimension, DField::QuantitySize>()) { \
+            if (count == 0) {                                                      \
+                if (accepted) *accepted = 0;                                       \
+                return PSUM_OK;                                                    \
+            }                                                                      \
+            vec_t keep(q, count);                                                  \
             q.submit([&](sycl::handler& h) {                                       \
                 auto c_acc = cvec.get_access(h);                                   \
                 auto f_acc = f.get_access(h);                                      \
                 auto k_acc = keep.get_access(h);                                   \
                 h.parallel_for(sycl::range<1>(count), [=](sycl::id<1> idx) {       \
-                    part_t p = c_acc[idx];                      \
-                    if (deposit_allowed<typename Group::validator, i, Universe, Dim>(p, bnd, nullptr)) {      \
+                    part_t p = c_acc[idx];                                         \
+                    if (deposit_allowed<typename Group::validator, i, Universe, Dim>(p, bnd, nullptr)) { \
                         k_acc.push_back(p);                                        \
-                        particle_operation::deposit<e_strategy_at<i, Universe::e_order>>(        \
-                            p, f_acc, k.weight_charge_of(p));                                     \
+                        particle_operation::deposit<e_strategy_at<i, Universe::e_order>>( \
+                            p, f_acc, k.deposit_of(p));                            \
                     }                                                              \
                 });                                                                \
             }).wait();                                                             \
-            if (accepted) *accepted = keep.size();                                 \
-            grp.template insert<false>(keep);                                      \
-            return PSUM_OK;                                                              \
+            const size_t n_keep = keep.size();                                     \
+            if (accepted) *accepted = n_keep;                                      \
+            if (n_keep > 0) grp.template insert<false>(keep);                      \
+            return PSUM_OK;                                                        \
         } else                                                                     \
         return PSUM_ERR_NOT_FOUND;
             PSUM_PD_INJECT_ARM(0) PSUM_PD_INJECT_ARM(1)
@@ -462,6 +458,22 @@ namespace particle_operation_dispatch {
 #undef PSUM_PD_INJECT_ARM
         }
         return PSUM_ERR_NOT_FOUND;
+    }
+
+    template <typename Universe, int Dim, typename Group, typename DField>
+    int inject_host_vector(serialization::object_manager& mng, const char* species_name,
+                           Group& grp, DField& f,
+                           const constants<typename Group::value_type>& k,
+                           int e_id, const std::vector<typename Group::value_type>& cand,
+                           size_t* accepted) {
+        using part_t = typename Group::value_type;
+        using vec_t = psum::particle_container::device_vector<part_t>;
+        if (cand.empty()) {
+            vec_t empty(f.getQueue(), 1);
+            return inject_device_vector<Universe, Dim>(mng, species_name, grp, f, k, e_id, empty, accepted);
+        }
+        vec_t cvec(f.getQueue(), cand);
+        return inject_device_vector<Universe, Dim>(mng, species_name, grp, f, k, e_id, cvec, accepted);
     }
 
 #define PSUM_PD_E_ARM(i)                                                                    \

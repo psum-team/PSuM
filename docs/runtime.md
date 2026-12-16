@@ -226,11 +226,12 @@ mas 文件是 PSuM 自己的归档格式，一个文件里可以放多个带名�
 | `psum_engine_field_axpby(e, a, &x, b, &y)` | 每个节点计算 y = a·x + b·y。x 可以就是 y |
 | `psum_engine_field_copy(e, &dst, &src)` | 逐节点拷贝，double 和 float 之间会转换 |
 | `psum_engine_field_reduce(e, &f, op, out)` | 对所有节点求和、最大值或最小值（`PSUM_REDUCE_SUM` / `MAX` / `MIN`），每个分量一个结果 |
-| `psum_engine_field_integral(e, &f, geometry, boundary, out)` | 体积积分，每个分量一个结果。体积的算法与下面 `deposit_to_density` 的相同 |
+| `psum_engine_field_integral(e, &f, geometry, boundary, out)` | 体积积分，每个分量一个结果。体积的算法与下面 `psum_engine_field_deposit_to_density` 的相同 |
+| `psum_engine_field_deposit_to_density(e, &f, geometry, boundary, scale)` | 沉积量转密度，见下 |
 
 `axpby` 和 `copy` 要求两个场的维度、分量数、节点总数相同。主机场和设备场可以混用。注意它们只比节点总数，不要求网格完全相同。
 
-`deposit_to_density` 把场乘上 `scale` 再除以每个节点代表的体积，于是每个格子里的电荷变成电荷密度。体积的算法由两个参数选择，需要显式给出：
+`psum_engine_field_deposit_to_density` 把场乘上 `scale` 再除以每个节点代表的体积，于是每个格子里的电荷变成电荷密度。体积的算法由两个参数选择，需要显式给出：
 
 - `geometry`：`PSUM_GEOMETRY_CARTESIAN` 是笛卡尔坐标；`PSUM_GEOMETRY_AXISYMMETRIC` 是轴对称，只能用于 2 维场，体积里含 2πr 因子。
 - `boundary`：`PSUM_BOUNDARY_FULL_VOLUME` 给边界上的节点整个格子的体积；`PSUM_BOUNDARY_HALF_VOLUME` 给半个。它只影响边界上的节点。
@@ -274,40 +275,36 @@ mas 文件是 PSuM 自己的归档格式，一个文件里可以放多个带名�
 
 | 函数 | 做什么 |
 |---|---|
-| `psum_engine_particles_create(e, &s)` | 建一个粒子种群。描述符里填 `name`、`dim`，以及三个全局常数：`has_global_mass` / `global_mass`、`has_global_charge` / `global_charge`、`has_global_weight` / `global_weight`。某个 `has_` 为 0 表示不为这个种群提供该项的全局值 |
+| `psum_engine_species_create(e, &s)` | 建一个粒子种群。描述符里填 `name`、`dim`，以及三个全局常数：`has_global_mass` / `global_mass`、`has_global_charge` / `global_charge`、`has_global_weight` / `global_weight`。某个 `has_` 为 0 表示不为这个种群提供该项的全局值 |
 | `psum_engine_species_desc_get` | 按名字查描述符 |
+| `psum_engine_species_count(e, &s, &n)` | 有效粒子的个数 |
+| `psum_engine_species_compress(e, &s)` | 把已经失效的粒子从数组里去掉 |
 | `psum_engine_species_save_mas` / `species_load_mas` | 把整个种群的粒子写进一个 mas 文件，或从文件读回来。规则与场的相同 |
 
 #### 粒子的进出
 
 | 函数 | 做什么 |
 |---|---|
-| `psum_engine_particles_append(e, &s, pos, vel)` | 加一个粒子。`pos` 和 `vel` 各 `dim` 个数 |
-| `psum_engine_particles_append_n(e, &s, count, pos, vel)` | 加一批，`pos` 和 `vel` 各 `count × dim` 个数 |
-| `psum_engine_particles_append_deposit(e, &s, count, pos, vel, &f, e_id, weight, &accepted)` | 加一批并立刻沉积。`accepted` 得到真正加进去的个数；落在沉积场网格外的粒子不加。`weight` 是每个粒子加到场上的值，填 `NAN` 用种群的常数 |
-| `psum_engine_particles_count(e, &s, &n)` | 有效粒子的个数 |
-| `psum_engine_particles_size(e, &s, &n, &dim)` | 有效粒子的个数和维度，用来准备数组 |
-| `psum_engine_particles_get(e, &s, i, pos, vel)` | 读第 i 个有效粒子 |
-| `psum_engine_particles_get_all(e, &s, &data)` | 读出全部有效粒子，紧密排列 |
-| `psum_engine_particles_compress(e, &s)` | 把已经失效的粒子从数组里去掉 |
+| `psum_engine_species_import(e, &s, &data, &dep, &accepted)` | 从主机结构数组 `psum_particles_import` 导入一批粒子到种群（支持当前宇宙绑定的全部属性）。`dep` 可为 `NULL`（纯追加）；非 `NULL` 时按 `dep`（`psum_opt_deposit_desc`）先做网格门控，存活粒子一步沉积并插入，`accepted`（可为 `NULL`）返回实际加入个数 |
+| `psum_engine_species_append(e, &s, count, pos, vel, &dep, &accepted)` | 仅传 `pos`/`vel`（各 `count × dim` 个数）批量追加到种群（仅无拓展绑定属性的宇宙可用，否则返回 `PSUM_ERR_UNSUPPORTED`）。`dep` 与 `accepted` 均可为 `NULL`，聚合沉积语义与 `species_import` 一致 |
+| `psum_engine_species_size(e, &s, &n, &dim)` | 有效粒子的个数和维度，用来准备数组 |
+| `psum_engine_species_export(e, &s, &data)` | 读出全部有效粒子，紧密排列 |
 | `psum_engine_leave_buffer_get(e, &s, &out)` | 读出上一次推进中离开计算区域的粒子，见 5.6 |
 
-append类函数只能填充速度和位置；对于包含更多粒子信息的宇宙，需要使用后文提及的粒子向量类的接口。
-
 粒子推动时，可能发生删除。粒子的删除是延迟的：离开计算区域或被边界吸收的粒子只是被标记为失效，不会立即释放对应的内存空间; 在某些粒子数持续减少的情况下，这可能导致性能损失。此时可以用 `compress` 显式发起回收。
-- `count`、`get`、`get_all` 都只算有效的粒子，读出来的数据是紧密排列的，不受标记失效的粒子的影响。
+- `count`、`export` 都只算有效的粒子，读出来的数据是紧密排列的，不受标记失效的粒子的影响。
 
-三个读出函数都用 `psum_particles_export`。调用者先只问个数（把所有数组指针设为 `NULL`），按个数准备数组，再调一次：
+读出函数用 `psum_particles_export`，导入函数用对应的 `psum_particles_import`（各数组指针为 `const`）。导出时调用者先只问个数（把所有数组指针设为 `NULL`），按个数准备数组，再调一次：
 
 ```c
 psum_particles_export data = {0};
-psum_engine_particles_get_all(e, &s, &data);        /* 只填 count 和 dim */
+psum_engine_species_export(e, &s, &data);         /* 只填 count 和 dim */
 double* pos = malloc(data.count * data.dim * sizeof(double));
 data.pos = pos;
-psum_engine_particles_get_all(e, &s, &data);        /* 填 pos */
+psum_engine_species_export(e, &s, &data);         /* 填 pos */
 ```
 
-数组需是调用者的主机内存。`mass`、`charge`、`weight`、`random_seed` 只有在这个宇宙绑定了相应属性时才能置为非 `NULL`，否则返回 `PSUM_ERR_ARG`。
+数组需是调用者的主机内存。导出时 `mass`、`charge`、`weight`、`random_seed` 只有在这个宇宙绑定了相应属性时才能置为非 `NULL`，否则返回 `PSUM_ERR_ARG`。导入时除遵循同样约束外，当 `count > 0` 时 `pos`、`vel` 以及当前宇宙绑定的全部属性都必须提供非 `NULL` 数组（`dim` 填 0 则按目标对象维度，填非 0 则核对一致）。
 
 #### 通过粒子向量导入导出
 
@@ -318,16 +315,17 @@ psum_engine_particles_get_all(e, &s, &data);        /* 填 pos */
 | `psum_engine_particle_vector_create(e, &v)` | 建一个空的粒子向量，描述符里填 `name`、`dim`、`on_device`（1 在设备上，0 在主机上） |
 | `psum_engine_particle_vector_desc_get` | 按名字查描述符 |
 | `psum_engine_particle_vector_count` | 粒子个数 |
-| `psum_engine_particle_vector_get_all` | 读出全部粒子，用法同上 |
+| `psum_engine_particle_vector_export` | 读出全部粒子，用法同上 |
+| `psum_engine_particle_vector_import(e, &v, &data)` | 从 `psum_particles_import` 追加一批粒子到粒子向量（支持主机与设备向量） |
 | `psum_engine_particle_vector_clear` | 清空 |
-| `psum_engine_species_insert(e, &s, &v)` | 把向量里的粒子追加到种群里，向量本身不清空。两者的维度必须相同 |
+| `psum_engine_species_insert(e, &s, &v, &dep, &accepted)` | 把向量里的粒子追加到种群里，向量本身不清空。两者的维度必须相同。`dep` 为 `NULL` 时纯插入；非 `NULL` 时聚合门控与沉积（设备向量零拷贝直入核），`accepted`（可为 `NULL`）返回存活个数 |
 | `psum_engine_particle_vector_load_mas` / `_save_mas` | 和 mas 文件交互 |
 | `psum_engine_particle_mas_prototype(e, dim, file)` | 写出一个 mas 文件，里面是一个带全部属性的默认粒子。它是给外部程序看的模板，对照模板文件填充数据区后，可以作为粒子数据安全读入 |
 | `psum_engine_particle_vector_mas_prototype(e, dim, file)` | 同上，里面是一个空的粒子向量 |
 
-在绑定了质量、电荷等属性的宇宙里，粒子只能通过粒子向量进来，`particles_append` 一族会返回 `PSUM_ERR_UNSUPPORTED`，因为那些函数只传位置和速度。
+`species_import`、`species_append` 与 `species_insert` 的聚合沉积直接复用 `psum_opt_deposit_desc`（均可将 `dep` 置 `NULL` 表示纯插入、不沉积不门控）：其中 `species` 置 `NULL` 或空串时默认沿用目标种群名，非空时须与目标种群名一致（否则返回 `PSUM_ERR_ARG`）；`field`（设备端 double 标量场名）、`e_id`、`weight`、`kind`（`weight` 为 `NAN` 时取 `PSUM_DEPOSIT_CHARGE` 或 `PSUM_DEPOSIT_COUNT`）含义与 `psum_engine_deposit` 一致。落在沉积场网格外的候选粒子不会被加入种群（也不进入 leave buffer）。
 
-粒子边界中的record型材质，也会将记录的粒子数据放置到粒子向量中。外部可以通过get_all这样的接口获取粒子，并在外部完成runtime尚不支持的粒子边界处理行为。
+粒子边界中的record型材质，也会将记录的粒子数据放置到粒子向量中。外部可以通过 `particle_vector_export` 这样的接口获取粒子，并在外部完成runtime尚不支持的粒子边界处理行为。
 
 ### 5.6 沉积与推进
 
@@ -345,7 +343,7 @@ psum_engine_particles_get_all(e, &s, &data);        /* 填 pos */
 PIC中常见的粒子沉积, 有沉积电荷（权重 * 粒子电荷量）和沉积数量（权重）两种；前者可用于计算电荷密度贡献，后者用于计算数密度。
 
 - 推进时附带的沉积（`deposit_field`）一律沉积权重乘电荷。
-- 单独的 `psum_engine_deposit`：如 `weight` 给了具体的数，就把它原样加上；`weight` 是 `NAN` 时由 `kind` 决定：
+- 单独的 `psum_engine_deposit`（以及 `species_import` / `species_append` / `species_insert` 传入 `psum_opt_deposit_desc` 时）：如 `weight` 给了具体的数，就把它原样加上；`weight` 是 `NAN` 时由 `kind` 决定：
   - `PSUM_DEPOSIT_CHARGE`：权重乘电荷。
   - `PSUM_DEPOSIT_COUNT`：只加权重，得到的是每个格子里的粒子数。
 
@@ -395,7 +393,7 @@ PIC中常见的粒子沉积, 有沉积电荷（权重 * 粒子电荷量）和沉
 - `leapfrog`、`boris`，以及带 `deposit_field` 的 `drift`：粒子移动后如果落到网格外，将被标记为失效且不沉积；移动后的状态被记进这个种群的 leave buffer。leapfrog 和 boris 没有沉积场时，按电场的网格判断。不带 `deposit_field` 的 `drift` 不会检查粒子是否出界。
   - 简而言之，根据“使用的最后一个场”进行出界判定。
 
-leave buffer 由 `psum_engine_leave_buffer_get(e, &s, &out)` 读出，用法同 `psum_particles_export`。它每次推进之前被清空，所以读到的是最近一次调用中离开的粒子。这个种群还没有推进过时，返回 `PSUM_ERR_NOT_FOUND`。
+leave buffer 由 `psum_engine_leave_buffer_get(e, &s, &out)` 读出，用法同 `psum_particles_export`。它每次推进之前被清空，所以读到的是最近一次调用中离开的粒子。这个种群还没有推进过（且未预先手动创建同名向量）时，返回 `PSUM_ERR_NOT_FOUND`。底层上它是名为 `<species>_leave_buffer` 的设备端 `particle_vector`，同样可用 `particle_vector_*` / `species_insert` 操作；若同名对象已被不兼容（主机或异维）的粒子向量占用，推进会返回 `PSUM_ERR_CONFLICT_TYPE`。
 
 leave buffer 按“粒子数的五分之一，至少 1024”预留空间。离开的粒子超过了这个空间导致溢出时，将在最近一次调用返回 `PSUM_ERR_OVERFLOW`。
 - 这是目前的一个限制：溢出以后没有接口能把它恢复；我们没有找到良好的、恢复溢出前状况的办法。不过，在适当的时间步长下，它几乎总不会成为问题。
@@ -419,7 +417,7 @@ leave buffer 按“粒子数的五分之一，至少 1024”预留空间。离�
 |---|---|
 | `solver_kind` | 上表之一 |
 | `grid` | 求解器所在网格的名字。必须是已经建好的、维度相符的网格 |
-| `bc_kinds` | 每个边界面一个 `PSUM_BC_*`：`PERIODIC`、`DIRICHLET`、`ROBIN`、`NEUMANN`。1 维两个面，顺序是左、右；2 维四个面，顺序是 N、S、E、W；3 维六个面，顺序是 Xpos、Xneg、Ypos、Yneg、Zpos、Zneg |
+| `bc_kinds` | 每个边界面一个 `PSUM_BC_*`：`PERIODIC`、`DIRICHLET`、`ROBIN`、`NEUMANN`，下标可用 `PSUM_FACE_*` 常量。1 维两个面：`PSUM_FACE_1D_L`/`R`（左、右）；2 维四个面：`PSUM_FACE_2D_N`/`S`/`E`/`W`；3 维六个面：`PSUM_FACE_3D_XPOS`/`XNEG`/`YPOS`/`YNEG`/`ZPOS`/`ZNEG` |
 | `robin_center` | Robin 条件的参考点，`dim` 个数；不用 Robin 条件时填 `NULL` |
 | `epsilon` | 电介质体以外的介电常数 |
 | `backend`、`options` | 求解器后端的名字和选项。`NULL` 或空串表示内置求解器和默认选项 |
@@ -554,6 +552,6 @@ record 材质记下的粒子被追加到 `record_vector` 指的粒子向量里�
 psum_obj_particle_vector_desc rec;
 psum_engine_particle_vector_desc_get(e, "hits", &rec);     // 获得对象描述符以便使用
 /* ... 每个时间步 */
-/* ... 使用 particle_vector_get_all 读出来并处理 */
+/* ... 使用 particle_vector_export 读出来并处理 */
 psum_engine_particle_vector_clear(e, &rec); // 清空
 ```

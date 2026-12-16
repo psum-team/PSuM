@@ -57,23 +57,13 @@ namespace psum_runtime {
             });
         }
 
-        status append(failure& f, const char* name, const double* pos, const double* vel) {
-            if (!name || !pos || !vel) return report(f, PSUM_ERR_ARG, "name, pos or vel");
-            return dispatch_species(name, f, [&](auto, auto& grp) { return append_one(grp, pos, vel); });
-        }
-
-        // batch append: pos/vel each hold dim*count doubles
-        status append_n(failure& f, const char* name, size_t count, const double* pos, const double* vel) {
-            if (!name || (!pos && count) || (!vel && count)) return report(f, PSUM_ERR_ARG, "name, or pos or vel against count");
+        // appends particles from a psum_particles_import directly into the species
+        status import_particles(failure& f, const char* name, const psum_particles_import& in) {
+            if (!name) return report(f, PSUM_ERR_ARG, "name");
             return dispatch_species(name, f, [&](auto dim_constant, auto& grp) {
+                if (in.count == 0) return PSUM_OK;
                 constexpr int Dim = decltype(dim_constant)::value;
-                std::vector<particle_t<Dim>> ps(count);
-                for (size_t k = 0; k < count; k++)
-                    for (int i = 0; i < Dim; i++) {
-                        psum::tag::get<pt::position>(ps[k])[i] = pos[k * Dim + i];
-                        psum::tag::get<pt::velocity>(ps[k])[i] = vel[k * Dim + i];
-                    }
-                grp.insert(ps);
+                grp.insert(build_particles<particle_t<Dim>>(in));
                 return PSUM_OK;
             });
         }
@@ -85,12 +75,17 @@ namespace psum_runtime {
         }
 
         // the particles of the named particle vector join the species
-        status insert(failure& f, const char* species_name, const char* vector_name) {
+        status insert(failure& f, const char* species_name, const char* vector_name, size_t* accepted = nullptr) {
             return vectors_.dispatch(vector_name, f, [&](auto vdim, auto& v) -> int {
                 return dispatch_species(species_name, f, [&](auto sdim, auto& grp) -> int {
                     // the dimensions agree (judged by the caller)
                     if constexpr (decltype(sdim)::value != decltype(vdim)::value) return PSUM_ERR_CONFLICT_TYPE;
-                    else return insert_into(grp, v);
+                    else {
+                        const size_t n = v.size();
+                        if (n > 0) insert_into(grp, v);
+                        if (accepted) *accepted = n;
+                        return PSUM_OK;
+                    }
                 });
             });
         }
@@ -147,7 +142,7 @@ namespace psum_runtime {
             });
         }
         // the species' valid particles into `out`, array by array (see psum_particles_export); all arrays NULL: count and dim
-        status get_all(failure& f, const char* name, psum_particles_export* out) {
+        status export_all(failure& f, const char* name, psum_particles_export* out) {
             return dispatch_species(name, f, [&](auto dim_constant, auto& grp) {
                 using Group = std::remove_cvref_t<decltype(grp)>;
                 using Particle = typename Group::value_type;
@@ -163,49 +158,14 @@ namespace psum_runtime {
         // A buffer is a device_vector<P> in the object manager, keyed "<species>_leave_buffer", read through the particle-vector family
         status leave_buffer(failure& f, const char* species_name, psum_particles_export* out) {
             failure why;
-            const int r = vectors_.get_all(why, (std::string(species_name) + "_leave_buffer").c_str(), out);
+            const int r = vectors_.export_all(why, (std::string(species_name) + "_leave_buffer").c_str(), out);
             if (r) return report(f, r, species_name);
             return PSUM_OK;
-        }
-
-        // reads the index-th VALID particle (skips lazily deleted slots)
-        status get(failure& f, const char* name, size_t index, double* pos, double* vel) {
-            if (!name || !pos || !vel) return report(f, PSUM_ERR_ARG, "name, pos or vel");
-            return dispatch_species(name, f, [&](auto, auto& grp) { return get_one(grp, index, pos, vel, f); });
         }
 
     private:
         family_manager<family> species_;
         particle_vector_manager<Universe>& vectors_;   // the form particles come and go in
-
-        template <int Dim>
-        status append_one(species_t<Dim>& grp, const double* pos, const double* vel) {
-            particle_t<Dim> p{};
-            for (int i = 0; i < Dim; i++) {
-                psum::tag::get<pt::position>(p)[i] = pos[i];
-                psum::tag::get<pt::velocity>(p)[i] = vel[i];
-            }
-            std::vector<particle_t<Dim>> dv({p});
-            grp.insert(dv);
-            return PSUM_OK;
-        }
-
-        template <int Dim>
-        status get_one(species_t<Dim>& grp, size_t index, double* pos, double* vel, failure& f) {
-            auto host = grp.get_content().to_host();
-            size_t valid_seen = 0;
-            for (auto& p : host) {
-                if (!species_t<Dim>::validator::is_valid(p)) continue;
-                if (valid_seen++ == index) {
-                    for (int i = 0; i < Dim; i++) {
-                        pos[i] = psum::tag::get<pt::position>(p)[i];
-                        vel[i] = psum::tag::get<pt::velocity>(p)[i];
-                    }
-                    return PSUM_OK;
-                }
-            }
-            return report(f, PSUM_ERR_ARG, ("index " + std::to_string(index) + " beyond the valid count").c_str());
-        }
 
     };
 

@@ -115,7 +115,7 @@ static psum_opt_material_desc material(int kind, int stl) {
 }
 static size_t count_of(psum_engine_t e, const psum_obj_species_desc& s) {
     size_t n = 0;
-    psum_engine_particles_count(e, &s, &n);
+    psum_engine_species_count(e, &s, &n);
     return n;
 }
 static psum_material_collected collected_of(psum_engine_t e, int material) {
@@ -126,11 +126,11 @@ static psum_material_collected collected_of(psum_engine_t e, int material) {
 // the particles of a species as they stand: their positions and their velocities, `dim` doubles each
 static std::pair<std::vector<double>, std::vector<double>> particles_of(psum_engine_t e, const psum_obj_species_desc& s) {
     psum_particles_export all{};
-    psum_engine_particles_get_all(e, &s, &all);   // the shape first
+    psum_engine_species_export(e, &s, &all);   // the shape first
     std::vector<double> pos(all.dim * all.count, 0.0), vel(all.dim * all.count, 0.0);
     all.pos = pos.data();
     all.vel = vel.data();
-    psum_engine_particles_get_all(e, &s, &all);
+    psum_engine_species_export(e, &s, &all);
     return {pos, vel};
 }
 // the charge the species hold: every particle's is its species' global one
@@ -154,7 +154,9 @@ static void add_moving(psum_engine_t e, const psum_obj_species_desc& s, size_t c
         for (int c = 1; c < dim; c++) pos[dim * i + c] = 2.0 * uniform() - 1.0;
         vel[dim * i] = vx;
     }
-    psum_engine_particles_append_n(e, &s, count, pos.data(), vel.data());
+    psum_particles_import imp{};
+    imp.count = count; imp.dim = dim; imp.pos = pos.data(); imp.vel = vel.data();
+    psum_engine_species_import(e, &s, &imp, nullptr, nullptr);
 }
 // a push moves in small steps, as a push in a simulation does: a particle goes a fraction of a cell of the trigger's at a time
 static constexpr int steps = 40;
@@ -176,7 +178,7 @@ static void conductor_case(const std::string& dir, int dim) {
     std::cout << "electrons to a conductor, " << dim << "d\n";
     psum_engine_t e = psum_engine_create();
     const psum_obj_species_desc electron = species("electron", -1.0, dim);
-    OK("electrons created", psum_engine_particles_create(e, const_cast<psum_obj_species_desc*>(&electron)));
+    OK("electrons created", psum_engine_species_create(e, const_cast<psum_obj_species_desc*>(&electron)));
     const std::string wall = write_wall(dir, "conductor", -0.5);
     const psum_opt_stl_geometry stls[1] = {{wall.c_str(), 0.0, nullptr}};
     const psum_opt_material_desc materials[1] = {material(PSUM_MATERIAL_CONDUCTOR, 0)};
@@ -224,8 +226,8 @@ static void dielectric_case(const std::string& dir, int dim) {
     std::cout << "ions to a dielectric, " << dim << "d\n";
     psum_engine_t e = psum_engine_create();
     const psum_obj_species_desc ion = species("ion", 1.0, dim), atom = species("atom", 0.0, dim);
-    OK("ions created", psum_engine_particles_create(e, const_cast<psum_obj_species_desc*>(&ion)));
-    OK("atoms created", psum_engine_particles_create(e, const_cast<psum_obj_species_desc*>(&atom)));
+    OK("ions created", psum_engine_species_create(e, const_cast<psum_obj_species_desc*>(&ion)));
+    OK("atoms created", psum_engine_species_create(e, const_cast<psum_obj_species_desc*>(&atom)));
     const std::string wall = write_wall(dir, "dielectric", 0.5);
     const psum_opt_stl_geometry stls[1] = {{wall.c_str(), 0.0, nullptr}};
     const psum_opt_material_desc materials[1] = {material(PSUM_MATERIAL_DIELECTRIC, 0)};
@@ -251,7 +253,7 @@ static void counting_cases(const std::string& dir, int dim) {
         const bool taken = kind == PSUM_MATERIAL_COUNT;
         psum_engine_t e = psum_engine_create();
         const psum_obj_species_desc electron = species("electron", -1.0, dim);
-        OK("electrons created", psum_engine_particles_create(e, const_cast<psum_obj_species_desc*>(&electron)));
+        OK("electrons created", psum_engine_species_create(e, const_cast<psum_obj_species_desc*>(&electron)));
         const std::string wall = write_wall(dir, "counter", 0.5);
         const psum_opt_stl_geometry stls[1] = {{wall.c_str(), 0.0, nullptr}};
         const psum_opt_material_desc materials[1] = {material(kind, 0)};
@@ -280,8 +282,8 @@ static void apart_case(const std::string& dir, int dim) {
     std::cout << "a species apart, " << dim << "d\n";
     psum_engine_t e = psum_engine_create();
     const psum_obj_species_desc electron = species("electron", -1.0, dim), apart = species("apart", -1.0, dim);
-    OK("electrons created", psum_engine_particles_create(e, const_cast<psum_obj_species_desc*>(&electron)));
-    OK("the species apart created", psum_engine_particles_create(e, const_cast<psum_obj_species_desc*>(&apart)));
+    OK("electrons created", psum_engine_species_create(e, const_cast<psum_obj_species_desc*>(&electron)));
+    OK("the species apart created", psum_engine_species_create(e, const_cast<psum_obj_species_desc*>(&apart)));
     const std::string wall = write_wall(dir, "conductor", -0.5);
     const psum_opt_stl_geometry stls[1] = {{wall.c_str(), 0.0, nullptr}};
     const psum_opt_material_desc materials[1] = {material(PSUM_MATERIAL_CONDUCTOR, 0)};
@@ -305,8 +307,8 @@ static void half_shell_case(const std::string& dir, int dim) {
     std::cout << "ions from the centre of a conducting half-sphere, " << dim << "d\n";
     psum_engine_t e = psum_engine_create();
     const psum_obj_species_desc ion = species("ion", 1.0, dim), atom = species("atom", 0.0, dim);
-    OK("ions created", psum_engine_particles_create(e, const_cast<psum_obj_species_desc*>(&ion)));
-    OK("atoms created", psum_engine_particles_create(e, const_cast<psum_obj_species_desc*>(&atom)));
+    OK("ions created", psum_engine_species_create(e, const_cast<psum_obj_species_desc*>(&ion)));
+    OK("atoms created", psum_engine_species_create(e, const_cast<psum_obj_species_desc*>(&atom)));
     const double radius = 1.0;
     const std::string shell = write_half_shell(dir, radius, dim);
     const psum_opt_stl_geometry stls[1] = {{shell.c_str(), 0.0, nullptr}};
@@ -345,7 +347,9 @@ static void half_shell_case(const std::string& dir, int dim) {
             vel.insert(vel.end(), {speed * d[0], speed * d[1]});
             if (dim == 3) vel.push_back(speed * d[2]);
         }
-    OK("ions put in", psum_engine_particles_append_n(e, &ion, 2 * many, pos.data(), vel.data()));
+    psum_particles_import imp{};
+    imp.count = 2 * many; imp.dim = dim; imp.pos = pos.data(); imp.vel = vel.data();
+    OK("ions put in", psum_engine_species_import(e, &ion, &imp, nullptr, nullptr));
     for (int i = 0; i < shell_steps; i++) drift(e, ion, dt * steps);   // drift takes the way of its steps
 
     CHECK_IS("the ions sent out of the open half are ions still", count_of(e, ion), many);

@@ -41,9 +41,13 @@ int main() {
                + VT * cos(2 * M_PI * R(gen)) * sqrt(-2 * log(R(gen)))
                + 0.1 * VT * sin(2 * M_PI * p / length * 2);
     }
-    psum_obj_species_desc sp_e = { .name="e", .dim=1, .has_global_mass=0, .global_mass=0, .has_global_charge=0, .global_charge=0, .has_global_weight=0, .global_weight=0 }; psum_engine_particles_create(e, &sp_e);
+    psum_obj_species_desc sp_e = { .name="e", .dim=1, .has_global_mass=0, .global_mass=0, .has_global_charge=0, .global_charge=0, .has_global_weight=0, .global_weight=0 }; psum_engine_species_create(e, &sp_e);
     size_t accepted = 0;
-    psum_engine_particles_append_deposit(e, &sp_e, N, pos.data(), vel.data(), &cnt, 0, 1.0, &accepted);
+    {
+      psum_particles_import imp = { .count=size_t(N), .dim=1, .pos=pos.data(), .vel=vel.data() };
+      psum_opt_deposit_desc dep = { .species=NULL, .field="cnt", .e_id=0, .weight=1.0, .kind=PSUM_DEPOSIT_CHARGE };
+      psum_engine_species_import(e, &sp_e, &imp, &dep, &accepted);
+    }
 
     const int bc[2] = {PSUM_BC_DIRICHLET, PSUM_BC_DIRICHLET};
     { psum_opt_poisson_desc d = { .solver_kind=PSUM_POISSON_1D, .bc_kinds=bc, .robin_center=NULL, .grid="g", .backend="native", .options=NULL, .epsilon=0.25 / M_PI };
@@ -53,7 +57,7 @@ int main() {
 
     for (int iter = 0; iter < iters; iter++) {
         psum_engine_field_copy(e, &rho, &cnt);
-        psum_engine_deposit_to_density(e, &rho, PSUM_GEOMETRY_CARTESIAN, PSUM_BOUNDARY_HALF_VOLUME, Q);
+        psum_engine_field_deposit_to_density(e, &rho, PSUM_GEOMETRY_CARTESIAN, PSUM_BOUNDARY_HALF_VOLUME, Q);
         psum_engine_field_add(e, &rho, rho_bg);
         psum_engine_field_copy(e, &hr, &rho);
         psum_engine_poisson_solve(e, PSUM_POISSON_1D, &hr, &hphi);
@@ -74,7 +78,11 @@ int main() {
                 wv[k * ld] = lv[k * ld];
             }
             size_t a = 0;
-            psum_engine_particles_append_deposit(e, &sp_e, lc, wp.data(), wv.data(), &cnt, 0, 1.0, &a);
+            {
+              psum_particles_import imp = { .count=lc, .dim=1, .pos=wp.data(), .vel=wv.data() };
+              psum_opt_deposit_desc dep = { .species=NULL, .field="cnt", .e_id=0, .weight=1.0, .kind=PSUM_DEPOSIT_CHARGE };
+              psum_engine_species_import(e, &sp_e, &imp, &dep, &a); 
+            }
         }
     }
 

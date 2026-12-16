@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <memory>
 #include <cstdio>
+#include <cstring>
 #include <system_error>
 #include <string>
 #include <type_traits>
@@ -148,7 +149,7 @@ namespace psum_runtime {
             return r ? r : field_operation_.copy(fail_, dst->name, src->name);
         }
         int zero_field(const psum_obj_field_desc* d) { return judged(d, [&] { return field_operation_.zero(fail_, d->name); }); }
-        int deposit_to_density(const psum_obj_field_desc* d, int geometry, int boundary, double scale) {
+        int field_deposit_to_density(const psum_obj_field_desc* d, int geometry, int boundary, double scale) {
             if ((geometry != PSUM_GEOMETRY_CARTESIAN && geometry != PSUM_GEOMETRY_AXISYMMETRIC)
                 || (boundary != PSUM_BOUNDARY_FULL_VOLUME && boundary != PSUM_BOUNDARY_HALF_VOLUME))
                 return fail_.report(PSUM_ERR_ARG, "geometry has to be a PSUM_GEOMETRY_* kind and boundary a PSUM_BOUNDARY_* kind");
@@ -255,8 +256,8 @@ namespace psum_runtime {
                              : poisson::solve_h(fail_, mng_, poisson_slots_, solver_kind, rho->name, phi->name);
         }
 
-        // ---------- particles ----------
-        int create_particles(psum_obj_species_desc& d) {
+        // ---------- species & particles ----------
+        int create_species(psum_obj_species_desc& d) {
             if (!d.name) return null_argument("species->name");
             return species_manager_.create(fail_, &d);
         }
@@ -297,41 +298,33 @@ namespace psum_runtime {
             return species_manager_.desc_get(name, out) ? PSUM_OK : species_manager_.report(fail_, PSUM_ERR_NOT_FOUND, name);
         }
         // particles made of pos/vel alone. Where this build's particles carry
-        // more, these refuse: what they would make is not a particle of this
+        // more, this refuses: what it would make is not a particle of this
         // build (pos_vel_only says so)
-        int append_particle(const psum_obj_species_desc* d, const double* pos, const double* vel) {
-            if (!pos || !vel) return null_argument("pos or vel");
-            return judged(d, [&]() -> int {
-                const int refused = pos_vel_only(d->name);
-                if (refused) return refused;
-                return species_manager_.append(fail_, d->name, pos, vel);
-            });
-        }
-        int append_particles(const psum_obj_species_desc* d, size_t count, const double* pos, const double* vel) {
+        int species_append(const psum_obj_species_desc* species, size_t count, const double* pos, const double* vel, const psum_opt_deposit_desc* deposit, size_t* accepted) {
+            if (accepted) *accepted = 0;
             if ((!pos && count) || (!vel && count)) return null_argument("pos or vel");
-            return judged(d, [&]() -> int {
-                const int refused = pos_vel_only(d->name);
-                if (refused) return refused;
-                return species_manager_.append_n(fail_, d->name, count, pos, vel);
-            });
+            int r = judge(species);
+            if (!r) r = pos_vel_only(species->name);
+            if (r) return r;
+            const psum_particles_import imp{ count, species->dim, pos, vel, nullptr, nullptr, nullptr, nullptr };
+            return species_import(species, &imp, deposit, accepted);
         }
-        int particles_count(const psum_obj_species_desc* d, size_t* count) {
+        int species_count(const psum_obj_species_desc* d, size_t* count) {
             if (!count) return null_argument("count");
             return judged(d, [&] { return species_manager_.count(fail_, d->name, count); });
         }
-        int particles_size(const psum_obj_species_desc* d, size_t* count, int* dim) {
+        int species_size(const psum_obj_species_desc* d, size_t* count, int* dim) {
             if (!(count && dim)) return null_argument("count or dim");
             return judged(d, [&] { return species_manager_.size(fail_, d->name, count, dim); });
         }
-        int particles_compress(const psum_obj_species_desc* d) { return judged(d, [&] { return species_manager_.compress(fail_, d->name); }); }
-        int particles_get_all(const psum_obj_species_desc* d, psum_particles_export* out) {
+        int species_compress(const psum_obj_species_desc* d) { return judged(d, [&] { return species_manager_.compress(fail_, d->name); }); }
+        int species_export(const psum_obj_species_desc* d, psum_particles_export* out) {
             if (!out) return null_argument("out");
             return judged(d, [&] {
                 if (const int asked = asked_the_unbound(out)) return asked;
-                return int(species_manager_.get_all(fail_, d->name, out));
+                return int(species_manager_.export_all(fail_, d->name, out));
             });
         }
-        int particles_get(const psum_obj_species_desc* d, size_t index, double* pos, double* vel) { return judged(d, [&] { return species_manager_.get(fail_, d->name, index, pos, vel); }); }
 
         // ---------- particle vectors ----------
         int create_particle_vector(psum_obj_particle_vector_desc& d) {
@@ -353,11 +346,18 @@ namespace psum_runtime {
                 return fail_.report(PSUM_ERR_OVERFLOW, "the particle vector overflowed: it cannot be emptied");
             }
         }
-        int particle_vector_get_all(const psum_obj_particle_vector_desc* d, psum_particles_export* out) {
+        int particle_vector_export(const psum_obj_particle_vector_desc* d, psum_particles_export* out) {
             if (!out) return null_argument("out");
             return judged(d, [&] {
                 if (const int asked = asked_the_unbound(out)) return asked;
-                return int(particle_vector_manager_.get_all(fail_, d->name, out));
+                return int(particle_vector_manager_.export_all(fail_, d->name, out));
+            });
+        }
+        int particle_vector_import(const psum_obj_particle_vector_desc* d, const psum_particles_import* data) {
+            if (!data) return null_argument("data");
+            return judged(d, [&] {
+                if (const int bad = check_import_data(data, d->dim)) return bad;
+                return int(particle_vector_manager_.import_particles(fail_, d->name, *data));
             });
         }
         int particle_vector_load_mas(const psum_obj_particle_vector_desc* d, const char* file) {
@@ -385,16 +385,60 @@ namespace psum_runtime {
             return r ? r : int(particle_vector_manager_.template_vector(fail_, dim, file));
         }
 
-        // the one way particles enter a species: the vector its descriptor
-        // names is inserted (species_manager::insert_into)
-        int species_insert(const psum_obj_species_desc* species, const psum_obj_particle_vector_desc* particles) {
+        // inserts particles from a particle vector into a species, with optional grid-gated fused deposit
+        int species_insert(const psum_obj_species_desc* species, const psum_obj_particle_vector_desc* particles,
+                           const psum_opt_deposit_desc* deposit, size_t* accepted) {
+            if (accepted) *accepted = 0;
             int r = judge(species);
             if (!r) r = judge(particles);
             if (r) return r;
             if (species->dim != particles->dim)
                 return fail_.report(PSUM_ERR_CONFLICT_TYPE, std::string("the species '") + species->name
                     + "' and the particle vector '" + particles->name + "' are not of one dimension");
-            return species_manager_.insert(fail_, species->name, particles->name);
+            if (!deposit) return species_manager_.insert(fail_, species->name, particles->name, accepted);
+            psum_obj_field_desc dep_field{};
+            if ((r = validate_inject_deposit(species->name, *deposit, &dep_field))) return r;
+            return through_species_field(species->name, deposit->field, [&](auto dc, auto& grp, auto& f, failure& why) -> int {
+                constexpr int D = decltype(dc)::value;
+                using part_t = typename Universe::template particle<D>;
+                particle_operation_dispatch::constants<part_t> k;
+                if (const int need = resolve_inject_constants(k, grp, species->name, *deposit, why)) return need;
+                return particle_vector_manager_.dispatch(particles->name, why, [&](auto vdim, auto& v) -> int {
+                    if constexpr (decltype(vdim)::value != D) return PSUM_ERR_CONFLICT_TYPE;
+                    else if constexpr (is_device_vector<std::remove_cvref_t<decltype(v)>>::value)
+                        return particle_operation_dispatch::inject_device_vector<Universe, D>(
+                            mng_, species->name, grp, f, k, deposit->e_id, v, accepted);
+                    else
+                        return particle_operation_dispatch::inject_host_vector<Universe, D>(
+                            mng_, species->name, grp, f, k, deposit->e_id, v, accepted);
+                });
+            });
+        }
+
+        // imports particles from host SoA arrays into a species, with optional grid-gated fused deposit
+        int species_import(const psum_obj_species_desc* species, const psum_particles_import* data,
+                           const psum_opt_deposit_desc* deposit, size_t* accepted) {
+            if (accepted) *accepted = 0;
+            if (!data) return null_argument("data");
+            int r = judge(species);
+            if (!r) r = check_import_data(data, species->dim);
+            if (r) return r;
+            if (!deposit) {
+                r = species_manager_.import_particles(fail_, species->name, *data);
+                if (!r && accepted) *accepted = data->count;
+                return r;
+            }
+            psum_obj_field_desc dep_field{};
+            if ((r = validate_inject_deposit(species->name, *deposit, &dep_field))) return r;
+            return through_species_field(species->name, deposit->field, [&](auto dc, auto& grp, auto& f, failure& why) -> int {
+                constexpr int D = decltype(dc)::value;
+                using part_t = typename Universe::template particle<D>;
+                particle_operation_dispatch::constants<part_t> k;
+                if (const int need = resolve_inject_constants(k, grp, species->name, *deposit, why)) return need;
+                std::vector<part_t> cand = build_particles<part_t>(*data);
+                return particle_operation_dispatch::inject_host_vector<Universe, D>(
+                    mng_, species->name, grp, f, k, deposit->e_id, cand, accepted);
+            });
         }
 
         // ---------- particle operations ----------
@@ -523,10 +567,40 @@ namespace psum_runtime {
                 return int(species_manager_.leave_buffer(fail_, d->name, out));
             });
         }
-        // an array of `out` asks for a property this universe's particles do not carry: ARG, or 0
-        int asked_the_unbound(const psum_particles_export* out) {
-            const char* which = unbound_property<typename Universe::template particle<1>>(*out);
+        // an array of `io` asks for a property this universe's particles do not carry: ARG, or 0
+        template <typename Io>
+        int asked_the_unbound(const Io* io) {
+            const char* which = unbound_property<typename Universe::template particle<1>>(*io);
             return which ? fail_.report(PSUM_ERR_ARG, std::string("this universe's particles carry no ") + which) : PSUM_OK;
+        }
+        int check_import_data(const psum_particles_import* data, int expected_dim) {
+            if (data->dim != 0 && data->dim != expected_dim)
+                return fail_.report(PSUM_ERR_ARG, "import dim does not match the target's dimension");
+            if (const int r = asked_the_unbound(data)) return r;
+            const char* missing = missing_import_property<typename Universe::template particle<1>>(*data);
+            if (missing)
+                return fail_.report(PSUM_ERR_ARG, std::string("import is missing required particle property: ") + missing);
+            return PSUM_OK;
+        }
+        int validate_inject_deposit(const char* target_species, const psum_opt_deposit_desc& dep, psum_obj_field_desc* field_out) {
+            if (dep.species && dep.species[0] != '\0' && std::strcmp(dep.species, target_species) != 0)
+                return fail_.report(PSUM_ERR_ARG, std::string("deposit->species '") + dep.species
+                    + "' does not match target species '" + target_species + "'");
+            if (!dep.field) return null_argument("deposit->field");
+            int r = lookup(dep.field, "deposit->field", field_out);
+            if (!r) r = judge_deposit(field_out);
+            if (r) return r;
+            if (dep.kind != PSUM_DEPOSIT_CHARGE && dep.kind != PSUM_DEPOSIT_COUNT)
+                return fail_.report(PSUM_ERR_ARG, "kind: a PSUM_DEPOSIT_* value");
+            return PSUM_OK;
+        }
+        template <typename Particle, typename Group>
+        int resolve_inject_constants(particle_operation_dispatch::constants<Particle>& k, const Group& grp,
+                                     const char* species_name, const psum_opt_deposit_desc& dep, failure& f) {
+            using namespace particle_operation_dispatch;
+            k.count_only = dep.kind == PSUM_DEPOSIT_COUNT;
+            const bool have = k.count_only ? resolve_weight(k, grp, dep.weight) : resolve_weight_charge(k, grp, dep.weight);
+            return have ? PSUM_OK : int(species_manager_.report(f, PSUM_ERR_ARG, species_name));
         }
 
         // runtime introspection of the engine's universe
@@ -575,25 +649,6 @@ namespace psum_runtime {
             return judged(field, [&] { return field_operation_.interp(fail_, field->name, order, points, count, out); });
         }
 
-        // batch append + deposit
-        int particles_append_deposit(const psum_obj_species_desc* species, size_t count, const double* pos, const double* vel,
-                                     const psum_obj_field_desc* deposit_field, int e_id, double weight, size_t* accepted) {
-            if ((!pos && count) || (!vel && count)) return null_argument("pos or vel");
-            if (accepted) *accepted = 0;          // nothing went in unless the port says otherwise
-            int r = judge(species);
-            if (!r) r = judge_read(deposit_field);
-            if (!r) r = pos_vel_only(species->name);
-            if (r) return r;
-            return through_species_field(species->name, deposit_field->name, [&](auto dc, auto& grp, auto& f, failure& why) -> int {
-                constexpr int D = decltype(dc)::value;
-                particle_operation_dispatch::constants<typename Universe::template particle<D>> k;
-                const int need = push_constants(k, grp, species->name, 0.0, true, weight, why);
-                if (need) return need;
-                return particle_operation_dispatch::inject_batch<Universe, D>(
-                    mng_, species->name, grp, f, k, e_id, count, pos, vel, accepted);
-            });
-        }
-
         // ---------------- the material set: one per engine ----------------
         int material_init(const psum_opt_particle_boundary_set_desc* d) {
             if (!d) return null_argument("set");
@@ -616,8 +671,21 @@ namespace psum_runtime {
             return materials_.reset_collected(material, population, fail_);
         }
 
+        int claim_leave_buffer(const char* species, int dim, failure& f) {
+            const std::string lb_name = std::string(species) + "_leave_buffer";
+            psum_obj_particle_vector_desc d{};
+            d.name = lb_name.c_str();
+            d.dim = dim;
+            d.on_device = 1;
+            const auto verdict = particle_vector_manager_.check(d);
+            if (verdict == PSUM_ERR_EXISTS) return PSUM_OK;
+            if (verdict == PSUM_ERR_NOT_FOUND) return particle_vector_manager_.create(f, &d);
+            return particle_vector_manager_.report(f, verdict, lb_name.c_str());
+        }
+
         template <int Dim, typename WithBoundary, typename Free>
         int push_of(const char* species, size_t count, failure& f, WithBoundary&& with_boundary, Free&& free) {
+            if (const int lb = claim_leave_buffer(species, Dim, f)) return lb;
             if constexpr (Dim < 2) return free();   // a material set takes 2d and 3d species only
             else {
                 if (!materials_.before_push(species, count, scalar_manager_, field_manager_)) return free();
@@ -751,7 +819,7 @@ namespace psum_runtime {
         int pos_vel_only(const char* species) {
             if constexpr (Universe::has_bindings) {
                 return fail_.report(PSUM_ERR_UNSUPPORTED, std::string("species '") + species
-                    + "': this build's particles carry more than position and velocity: they enter by a particle vector");
+                    + "': this build's particles carry more than position and velocity: use species_import or a particle vector");
             }
             return PSUM_OK;
         }

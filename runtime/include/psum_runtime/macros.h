@@ -25,6 +25,12 @@ enum { PSUM_STRATEGY_AXISYMMETRIC = 1, PSUM_STRATEGY_DIRECT = 2 };
 enum { PSUM_POISSON_1D = 0, PSUM_POISSON_2D_CARTESIAN, PSUM_POISSON_2D_AXISYMMETRIC, PSUM_POISSON_3D };
 /* per-face condition kinds; periodic faces stay unset inside the solvers */
 enum { PSUM_BC_PERIODIC = 0, PSUM_BC_DIRICHLET = 1, PSUM_BC_ROBIN = 2, PSUM_BC_NEUMANN = 3 };
+/* poisson boundary face indices for bc_kinds and boundary_index, per dimension */
+enum { PSUM_FACE_1D_L = 0, PSUM_FACE_1D_R = 1 };
+enum { PSUM_FACE_2D_N = 0, PSUM_FACE_2D_S = 1, PSUM_FACE_2D_E = 2, PSUM_FACE_2D_W = 3 };
+enum { PSUM_FACE_3D_XPOS = 0, PSUM_FACE_3D_XNEG = 1,
+       PSUM_FACE_3D_YPOS = 2, PSUM_FACE_3D_YNEG = 3,
+       PSUM_FACE_3D_ZPOS = 4, PSUM_FACE_3D_ZNEG = 5 };
 
 /* geometry kinds for the density conversion */
 enum { PSUM_GEOMETRY_CARTESIAN = 0, PSUM_GEOMETRY_AXISYMMETRIC = 1 };
@@ -33,7 +39,7 @@ enum { PSUM_BOUNDARY_FULL_VOLUME = 0, PSUM_BOUNDARY_HALF_VOLUME = 1 };
 /* how a field reduce folds its nodes: one number per component */
 enum { PSUM_REDUCE_SUM = 0, PSUM_REDUCE_MAX = 1, PSUM_REDUCE_MIN = 2 };
 
-/* what a standalone deposit lays for a particle: its weight x charge or its weight alone */
+/* what a particle deposit: its weight x charge or its weight alone */
 enum { PSUM_DEPOSIT_CHARGE = 0, PSUM_DEPOSIT_COUNT = 1 };
 
 /* how a 2d cartesian grid reads a body: cut it at z = body_slice_z, or keep every (x, y) whose

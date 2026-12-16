@@ -144,12 +144,12 @@ int main() {
     le(e); CHKS(err.message, "no such type in this build in field about u");
 
     auto s = species("e", 2, 1.0);
-    CHK(psum_engine_particles_create(e, &s), PSUM_OK);           // the field's name: another family
+    CHK(psum_engine_species_create(e, &s), PSUM_OK);           // the field's name: another family
     auto s2 = s; s2.global_mass = 2.0;
-    CHK(psum_engine_particles_create(e, &s2), E(CONFLICT_VALUE, SPECIES));
+    CHK(psum_engine_species_create(e, &s2), E(CONFLICT_VALUE, SPECIES));
     CHK(s2.global_mass == 1.0, 1);
     auto s3 = s; s3.dim = 3;
-    CHK(psum_engine_particles_create(e, &s3), E(CONFLICT_TYPE, SPECIES));
+    CHK(psum_engine_species_create(e, &s3), E(CONFLICT_TYPE, SPECIES));
 
     // create on an object that is there: EXISTS or CONFLICT_*, and the descriptor comes back authentic all the same
     auto fe = field("e"); fe.quantity_size = 2;
@@ -274,9 +274,16 @@ int main() {
 
     // ---------------- the objects the refusals below work on ----------------
     const double pos[2] = {0.25, 0.5}, vel[2] = {1.0, -1.0};
-    CHK(psum_engine_particles_append(e, &s, pos, vel), PSUM_OK);
+    {
+        psum_particles_import imp = { .count=1, .dim=2, .pos=pos, .vel=vel };
+        CHK(psum_engine_species_import(e, &s, &imp, nullptr, nullptr), PSUM_OK);
+    }
     const double pos3[4] = {0.1, 0.2, 0.3, 0.4}, vel3[4] = {0.0, 0.0, 0.0, 0.0};
-    CHK(psum_engine_particles_append_n(e, &s, 2, pos3, vel3), PSUM_OK);
+    {
+        psum_particles_import imp = { .count=2, .dim=0, .pos=pos3, .vel=vel3 };
+        size_t got = 0;
+        CHK(psum_engine_species_import(e, &s, &imp, nullptr, &got) == PSUM_OK && got == 2, 1);
+    }
     double gp[2], gv[2];
     psum_particles_export rb{};
     CHK(psum_engine_leave_buffer_get(e, &s, &rb), E(NOT_FOUND, SPECIES));            // nothing has left the species
@@ -390,36 +397,39 @@ int main() {
     CHK(psum_engine_field_load_mas(e, &f, nullptr), PSUM_ERR_ARG);
     CHK(psum_engine_field_load_mas(e, nullptr, "test_api_field.mas"), PSUM_ERR_ARG);
     auto s_other = species("other", 2, 2.0), s_1d = species("onedee", 1);
-    ALL_OK(psum_engine_particles_create(e, &s_other), psum_engine_particles_create(e, &s_1d));
+    ALL_OK(psum_engine_species_create(e, &s_other), psum_engine_species_create(e, &s_1d));
     forget(e);   // the words read next are this call's alone
     CHK_MSG(psum_engine_species_load_mas(e, &s_other, "test_api_species.mas"), PSUM_ERR_IO, "the file 'test_api_species.mas': the file cannot be read; the data of the species 'other' may be damaged; + PSUM_ERR_IO in species about other");   // written under another name
     forget(e);   // the words read next are this call's alone
     CHK_MSG(psum_engine_species_load_mas(e, &s_1d, "test_api_species.mas"), PSUM_ERR_IO, "the file 'test_api_species.mas': the file cannot be read; the data of the species 'onedee' may be damaged; + PSUM_ERR_IO in species about onedee");
     {   // the same name on another engine, with other constants
         psum_engine_t other = psum_engine_create();
-        auto e_heavy = species("e", 2, 2.0); CHK(psum_engine_particles_create(other, &e_heavy), PSUM_OK);
+        auto e_heavy = species("e", 2, 2.0); CHK(psum_engine_species_create(other, &e_heavy), PSUM_OK);
         forget(other);
         size_t heavy_n = 0;
         CHK_MSG_ENG(other, psum_engine_species_load_mas(other, &e_heavy, "test_api_species.mas"), E(CONFLICT_VALUE, SPECIES), "an object with other VALUE invariants exists in species about e");   // the file's constants came with it: not the descriptor's
         forget(other);
-        CHK_MSG_ENG(other, psum_engine_particles_count(other, &e_heavy, &heavy_n), E(CONFLICT_VALUE, SPECIES), "an object with other VALUE invariants exists in species about e");   // the descriptor held before is stale now
+        CHK_MSG_ENG(other, psum_engine_species_count(other, &e_heavy, &heavy_n), E(CONFLICT_VALUE, SPECIES), "an object with other VALUE invariants exists in species about e");   // the descriptor held before is stale now
         psum_engine_destroy(other);
     }
     CHK_MSG(psum_engine_species_load_mas(e, &s, "/psum_no_such_dir/x.mas"), PSUM_ERR_IO, "the file '/psum_no_such_dir/x.mas': the file cannot be read; + PSUM_ERR_IO in species about e");
     auto nobody = species("nobody", 2);                                                      // a load never makes the species: the name is free afterwards
     forget(e);   // the words read next are this call's alone
     CHK_MSG(psum_engine_species_load_mas(e, &nobody, "test_api_species.mas"), E(NOT_FOUND, SPECIES), "no such object in species about nobody");
-    CHK(psum_engine_particles_create(e, &nobody), PSUM_OK);
+    CHK(psum_engine_species_create(e, &nobody), PSUM_OK);
     CHK(psum_engine_species_load_mas(e, &s, nullptr), PSUM_ERR_ARG);
     CHK(psum_engine_species_load_mas(e, nullptr, "test_api_species.mas"), PSUM_ERR_ARG);
     {   // the same name on another engine, but a 1d species: the stored dim is checked by the load itself, before anything is touched
         psum_engine_t other = psum_engine_create();
-        auto e_1d = species("e", 1); CHK(psum_engine_particles_create(other, &e_1d), PSUM_OK);
-        psum_engine_particles_append(other, &e_1d, pos, vel);
+        auto e_1d = species("e", 1); CHK(psum_engine_species_create(other, &e_1d), PSUM_OK);
+        {
+            psum_particles_import imp = { .count=1, .dim=1, .pos=pos, .vel=vel };
+            psum_engine_species_import(other, &e_1d, &imp, nullptr, nullptr);
+        }
         forget(other);
         CHK_MSG_ENG(other, psum_engine_species_load_mas(other, &e_1d, "test_api_species.mas"), PSUM_ERR_IO,
                     "the file 'test_api_species.mas': the file cannot be read; the data of the species 'e' may be damaged; + PSUM_ERR_IO in species about e");
-        CHK(psum_engine_particles_count(other, &e_1d, &count) == PSUM_OK && count == 1, 1);   // refused before the species was touched
+        CHK(psum_engine_species_count(other, &e_1d, &count) == PSUM_OK && count == 1, 1);   // refused before the species was touched
         psum_engine_destroy(other);
     }
     // ---------------- field_plot: the refusals ----------------
@@ -474,12 +484,12 @@ int main() {
     CHK(psum_engine_poisson_init(e, &pd1), E(EXISTS, NONE));         // taken, whatever backend it names
     // ---------------- deposit_to_density: the two switches are named kinds; the field a scalar one that fits ----------------
     forget(e);   // the words read next are this call's alone
-    CHK_MSG(psum_engine_deposit_to_density(e, &fdrho, 7, PSUM_BOUNDARY_HALF_VOLUME, 1.0), PSUM_ERR_ARG, "geometry has to be a PSUM_GEOMETRY_* kind and boundary a PSUM_BOUNDARY_* kind");
-    CHK_MSG(psum_engine_deposit_to_density(e, &fdrho, PSUM_GEOMETRY_CARTESIAN, 7, 1.0), PSUM_ERR_ARG, "geometry has to be a PSUM_GEOMETRY_* kind and boundary a PSUM_BOUNDARY_* kind");
-    CHK_MSG(psum_engine_deposit_to_density(e, &vec2, PSUM_GEOMETRY_CARTESIAN, PSUM_BOUNDARY_HALF_VOLUME, 1.0), E(ARG, FIELD), "invalid argument in field about V2");   // a vector field holds no density
-    CHK_MSG(psum_engine_deposit_to_density(e, &dr1, PSUM_GEOMETRY_AXISYMMETRIC, PSUM_BOUNDARY_HALF_VOLUME, 1.0), E(ARG, FIELD), "invalid argument in field about drho1");   // the axisymmetric measure needs 2d
-    CHK_MSG(psum_engine_deposit_to_density(e, &gone, PSUM_GEOMETRY_CARTESIAN, PSUM_BOUNDARY_HALF_VOLUME, 1.0), E(NOT_FOUND, FIELD), "no such object in field about gone");
-    CHK(psum_engine_deposit_to_density(e, nullptr, PSUM_GEOMETRY_CARTESIAN, PSUM_BOUNDARY_HALF_VOLUME, 1.0), PSUM_ERR_ARG);
+    CHK_MSG(psum_engine_field_deposit_to_density(e, &fdrho, 7, PSUM_BOUNDARY_HALF_VOLUME, 1.0), PSUM_ERR_ARG, "geometry has to be a PSUM_GEOMETRY_* kind and boundary a PSUM_BOUNDARY_* kind");
+    CHK_MSG(psum_engine_field_deposit_to_density(e, &fdrho, PSUM_GEOMETRY_CARTESIAN, 7, 1.0), PSUM_ERR_ARG, "geometry has to be a PSUM_GEOMETRY_* kind and boundary a PSUM_BOUNDARY_* kind");
+    CHK_MSG(psum_engine_field_deposit_to_density(e, &vec2, PSUM_GEOMETRY_CARTESIAN, PSUM_BOUNDARY_HALF_VOLUME, 1.0), E(ARG, FIELD), "invalid argument in field about V2");   // a vector field holds no density
+    CHK_MSG(psum_engine_field_deposit_to_density(e, &dr1, PSUM_GEOMETRY_AXISYMMETRIC, PSUM_BOUNDARY_HALF_VOLUME, 1.0), E(ARG, FIELD), "invalid argument in field about drho1");   // the axisymmetric measure needs 2d
+    CHK_MSG(psum_engine_field_deposit_to_density(e, &gone, PSUM_GEOMETRY_CARTESIAN, PSUM_BOUNDARY_HALF_VOLUME, 1.0), E(NOT_FOUND, FIELD), "no such object in field about gone");
+    CHK(psum_engine_field_deposit_to_density(e, nullptr, PSUM_GEOMETRY_CARTESIAN, PSUM_BOUNDARY_HALF_VOLUME, 1.0), PSUM_ERR_ARG);
     // a Robin face reads (x - c).n with the center the caller names: that center has to lie behind every
     // Robin face. On the face the coefficient divides by zero; before, init said OK and the first solve
     // aborted the process in an assertion. Asked on a slot that is still free: a slot that is initialized
@@ -569,7 +579,7 @@ int main() {
     }
     // ---------------- particle vectors: the refusals ----------------
     auto vs = species("vec", 2);
-    CHK(psum_engine_particles_create(e, &vs), PSUM_OK);
+    CHK(psum_engine_species_create(e, &vs), PSUM_OK);
     auto v = pvector("inj", 2);
     CHK(psum_engine_particle_vector_create(e, &v), PSUM_OK);
     CHK(psum_engine_particle_mas_prototype(e, 2, "test_api_t_one.mas"), PSUM_OK);
@@ -595,9 +605,9 @@ int main() {
     auto devv_host = pvector("dev", 2);                                                      // the same name on the host: another type
     CHK(psum_engine_particle_vector_create(e, &devv_host), E(CONFLICT_TYPE, PARTICLE_VECTOR));
     auto dev_sp = species("from_device", 2);
-    CHK(psum_engine_particles_create(e, &dev_sp), PSUM_OK);
+    CHK(psum_engine_species_create(e, &dev_sp), PSUM_OK);
     auto devv_wrong = devv; devv_wrong.on_device = 0;                                        // a descriptor of the other side
-    CHK(psum_engine_species_insert(e, &dev_sp, &devv_wrong), E(CONFLICT_TYPE, PARTICLE_VECTOR));
+    CHK(psum_engine_species_insert(e, &dev_sp, &devv_wrong, nullptr, nullptr), E(CONFLICT_TYPE, PARTICLE_VECTOR));
     CHK(psum_engine_particle_mas_prototype(e, 4, "test_api_t_bad.mas"), PSUM_ERR_ARG);
     CHK(psum_engine_particle_vector_mas_prototype(e, 0, "test_api_t_bad.mas"), PSUM_ERR_ARG);
     CHK(psum_engine_particle_mas_prototype(e, 2, nullptr), PSUM_ERR_ARG);
@@ -607,27 +617,27 @@ int main() {
     double no_mass[2] = {0.0, 0.0};
     psum_particles_export pm{}; pm.mass = no_mass;
     forget(e);   // the words read next are this call's alone
-    CHK_MSG(psum_engine_particle_vector_get_all(e, &v, &pm), PSUM_ERR_ARG, "this universe's particles carry no mass");   // an array for what the particles do not carry
+    CHK_MSG(psum_engine_particle_vector_export(e, &v, &pm), PSUM_ERR_ARG, "this universe's particles carry no mass");   // an array for what the particles do not carry
     forget(e);   // the words read next are this call's alone
-    CHK_MSG(psum_engine_particles_get_all(e, &vs, &pm), PSUM_ERR_ARG, "this universe's particles carry no mass");
+    CHK_MSG(psum_engine_species_export(e, &vs, &pm), PSUM_ERR_ARG, "this universe's particles carry no mass");
     forget(e);   // the words read next are this call's alone
     CHK_MSG(psum_engine_leave_buffer_get(e, &vs, &pm), PSUM_ERR_ARG, "this universe's particles carry no mass");
-    CHK_MSG(psum_engine_particle_vector_get_all(e, &vnope, &pf), E(NOT_FOUND, PARTICLE_VECTOR), "no such object in particle_vector about nope");
-    CHK(psum_engine_particle_vector_get_all(e, &v, nullptr), PSUM_ERR_ARG);
-    CHK(psum_engine_particle_vector_get_all(e, nullptr, &pf), PSUM_ERR_ARG);
-    CHK_MSG(psum_engine_particles_get_all(e, &snope, &pf), E(NOT_FOUND, SPECIES), "no such object in species about nope");
-    CHK(psum_engine_particles_get_all(e, &vs, nullptr), PSUM_ERR_ARG);
+    CHK_MSG(psum_engine_particle_vector_export(e, &vnope, &pf), E(NOT_FOUND, PARTICLE_VECTOR), "no such object in particle_vector about nope");
+    CHK(psum_engine_particle_vector_export(e, &v, nullptr), PSUM_ERR_ARG);
+    CHK(psum_engine_particle_vector_export(e, nullptr, &pf), PSUM_ERR_ARG);
+    CHK_MSG(psum_engine_species_export(e, &snope, &pf), E(NOT_FOUND, SPECIES), "no such object in species about nope");
+    CHK(psum_engine_species_export(e, &vs, nullptr), PSUM_ERR_ARG);
     CHK(psum_engine_leave_buffer_get(e, &vs, nullptr), PSUM_ERR_ARG);
     uint32_t no_seed[2] = {};
     psum_particles_export px_w = {}; px_w.weight = no_mass;
     forget(e);   // the words read next are this call's alone
-    CHK_MSG(psum_engine_particle_vector_get_all(e, &v, &px_w), PSUM_ERR_ARG, "this universe's particles carry no weight");
+    CHK_MSG(psum_engine_particle_vector_export(e, &v, &px_w), PSUM_ERR_ARG, "this universe's particles carry no weight");
     psum_particles_export px_c = {}; px_c.charge = no_mass;
     forget(e);   // the words read next are this call's alone
-    CHK_MSG(psum_engine_particle_vector_get_all(e, &v, &px_c), PSUM_ERR_ARG, "this universe's particles carry no charge");
+    CHK_MSG(psum_engine_particle_vector_export(e, &v, &px_c), PSUM_ERR_ARG, "this universe's particles carry no charge");
     psum_particles_export px_s = {}; px_s.random_seed = no_seed;
     forget(e);   // the words read next are this call's alone
-    CHK_MSG(psum_engine_particle_vector_get_all(e, &v, &px_s), PSUM_ERR_ARG, "this universe's particles carry no random_seed");
+    CHK_MSG(psum_engine_particle_vector_export(e, &v, &px_s), PSUM_ERR_ARG, "this universe's particles carry no random_seed");
     psum_particles_export pl{};
     forget(e);   // the words read next are this call's alone
     CHK_MSG(psum_engine_leave_buffer_get(e, &vs, &pl), E(NOT_FOUND, SPECIES), "no such object in species about vec");   // nothing has left it: said about the species, though the way was the particle vector's
@@ -636,7 +646,7 @@ int main() {
     CHK_MSG(psum_engine_particle_vector_load_mas(e, &v, "test_api_species.mas"), PSUM_ERR_IO, "the file 'test_api_species.mas': the blocks of the file are not under the name 'inj'; + PSUM_ERR_IO in particle_vector about inj");   // a species' file: under another name
     CHK(psum_engine_particle_vector_count(e, &v, &count) == PSUM_OK && count == 1, 1);
     auto one_sp = species("one", 1);
-    CHK(psum_engine_particles_create(e, &one_sp), PSUM_OK);
+    CHK(psum_engine_species_create(e, &one_sp), PSUM_OK);
     auto one = pvector("one", 1);
     CHK(psum_engine_particle_vector_create(e, &one), PSUM_OK);
     forget(e);   // the words read next are this call's alone
@@ -669,17 +679,17 @@ int main() {
     CHK(psum_engine_particle_vector_save_mas(e, &vnope, "test_api_x.mas"), E(NOT_FOUND, PARTICLE_VECTOR));
     // ---------------- insert and save: what is refused ----------------
     // insert: what does not fit is refused, and nothing is inserted
-    CHK(psum_engine_particles_count(e, &s, &count) == PSUM_OK && count == 3, 1);
-    CHK_MSG(psum_engine_species_insert(e, &snope, &v), E(NOT_FOUND, SPECIES), "no such object in species about nope");
+    CHK(psum_engine_species_count(e, &s, &count) == PSUM_OK && count == 3, 1);
+    CHK_MSG(psum_engine_species_insert(e, &snope, &v, nullptr, nullptr), E(NOT_FOUND, SPECIES), "no such object in species about nope");
     auto vabsent = pvector("nope", 2);
-    CHK_MSG(psum_engine_species_insert(e, &s, &vabsent), E(NOT_FOUND, PARTICLE_VECTOR), "no such object in particle_vector about nope");
+    CHK_MSG(psum_engine_species_insert(e, &s, &vabsent, nullptr, nullptr), E(NOT_FOUND, PARTICLE_VECTOR), "no such object in particle_vector about nope");
     forget(e);   // the words read next are this call's alone
-    CHK_MSG(psum_engine_species_insert(e, &one_sp, &v), E(CONFLICT_TYPE, NONE), "the species 'one' and the particle vector 'inj' are not of one dimension");   // a 2d vector into a 1d species
-    CHK(psum_engine_particles_count(e, &one_sp, &count) == PSUM_OK && count == 0, 1);
+    CHK_MSG(psum_engine_species_insert(e, &one_sp, &v, nullptr, nullptr), E(CONFLICT_TYPE, NONE), "the species 'one' and the particle vector 'inj' are not of one dimension");   // a 2d vector into a 1d species
+    CHK(psum_engine_species_count(e, &one_sp, &count) == PSUM_OK && count == 0, 1);
     auto wrong = v; wrong.dim = 1;
-    CHK_MSG(psum_engine_species_insert(e, &s, &wrong), E(CONFLICT_TYPE, PARTICLE_VECTOR), "an object with other TYPE invariants exists in particle_vector about inj");   // a descriptor that is not the vector's
-    CHK(psum_engine_species_insert(e, nullptr, &v) == PSUM_ERR_ARG && psum_engine_species_insert(e, &s, nullptr) == PSUM_ERR_ARG, 1);
-    CHK(psum_engine_particles_count(e, &s, &count) == PSUM_OK && count == 3, 1);
+    CHK_MSG(psum_engine_species_insert(e, &s, &wrong, nullptr, nullptr), E(CONFLICT_TYPE, PARTICLE_VECTOR), "an object with other TYPE invariants exists in particle_vector about inj");   // a descriptor that is not the vector's
+    CHK(psum_engine_species_insert(e, nullptr, &v, nullptr, nullptr) == PSUM_ERR_ARG && psum_engine_species_insert(e, &s, nullptr, nullptr, nullptr) == PSUM_ERR_ARG, 1);
+    CHK(psum_engine_species_count(e, &s, &count) == PSUM_OK && count == 3, 1);
     // a save that cannot write is a code, not an exception through the C boundary
     forget(e);   // the words read next are this call's alone
     CHK_MSG(psum_engine_field_save_mas(e, &f, "/psum_no_such_dir/x.mas"), PSUM_ERR_IO, "the file '/psum_no_such_dir/x.mas': the file cannot be written");
@@ -697,18 +707,22 @@ int main() {
     psum_opt_leapfrog_desc push{};
     push.species = "bare"; push.e_field = "e1"; push.dt = 0.25; push.q_m = nan;
     push.e_id = PSUM_E_DIRECT_CARTESIAN;   // E is read as it is (e_id 0 would read it as a potential, whose gradient is 0 here)
-    ALL_OK(psum_engine_particles_create(e, &bare), psum_engine_particles_append(e, &bare, quarter, at_rest));
+    const psum_particles_import one_at_quarter = { .count=1, .dim=1, .pos=quarter, .vel=at_rest };
+    ALL_OK(psum_engine_species_create(e, &bare), psum_engine_species_import(e, &bare, &one_at_quarter, nullptr, nullptr));
     forget(e);   // the words read next are this call's alone
     CHK_MSG(psum_engine_leapfrog(e, &push), E(ARG, SPECIES), "invalid argument in species about bare; + PSUM_ERR_ARG in field about e1; + PSUM_ERR_ARG in species about bare");   // q_m = NaN, the species has none
-    CHK(psum_engine_particles_get(e, &bare, 0, gp, gv) == PSUM_OK && gv[0] == 0.0, 1);
+    {
+        psum_particles_export ex{}; ex.pos = gp; ex.vel = gv;
+        CHK(psum_engine_species_export(e, &bare, &ex) == PSUM_OK && ex.count == 1 && gv[0] == 0.0, 1);
+    }
     auto heavy = bare; heavy.name = "heavy"; heavy.has_global_mass = 1; heavy.global_mass = 4.0;
-    ALL_OK(psum_engine_particles_create(e, &heavy), psum_engine_particles_append(e, &heavy, quarter, at_rest));
+    ALL_OK(psum_engine_species_create(e, &heavy), psum_engine_species_import(e, &heavy, &one_at_quarter, nullptr, nullptr));
     push.species = "heavy";
     CHK(psum_engine_leapfrog(e, &push), E(ARG, SPECIES));                // a mass but no charge
     auto ion = bare; ion.name = "ion";
     ion.has_global_charge = 1; ion.global_charge = 2.0; ion.has_global_mass = 1; ion.global_mass = 1.0;
     ion.has_global_weight = 1; ion.global_weight = 5.0;
-    ALL_OK(psum_engine_particles_create(e, &ion), psum_engine_particles_append(e, &ion, quarter, at_rest));
+    ALL_OK(psum_engine_species_create(e, &ion), psum_engine_species_import(e, &ion, &one_at_quarter, nullptr, nullptr));
     psum_opt_deposit_desc dep{}; dep.species = "ion"; dep.field = "rho"; dep.e_id = 0; dep.weight = nan;
     dep.species = "bare";
     forget(e);   // the words read next are this call's alone
@@ -716,9 +730,10 @@ int main() {
     psum_opt_drift_desc drift_dep{}; drift_dep.species = "bare"; drift_dep.dt = 0.25; drift_dep.deposit_field = "rho"; drift_dep.deposit_weight = nan;
     CHK(psum_engine_drift(e, &drift_dep), E(ARG, SPECIES));
     size_t accepted = 99;
-    CHK(psum_engine_particles_append_deposit(e, &bare, 1, quarter, at_rest, &rho, 0, nan, &accepted), E(ARG, SPECIES));
+    psum_opt_deposit_desc inj_dep = { .species=nullptr, .field="rho", .e_id=0, .weight=nan, .kind=PSUM_DEPOSIT_CHARGE };
+    CHK(psum_engine_species_import(e, &bare, &one_at_quarter, &inj_dep, &accepted), E(ARG, SPECIES));
     CHK(accepted, 0);
-    CHK(psum_engine_particles_count(e, &bare, &count) == PSUM_OK && count == 1, 1);
+    CHK(psum_engine_species_count(e, &bare, &count) == PSUM_OK && count == 1, 1);
     // ---------------- what a push takes: device fields, and a strategy that has an arm for the two ----------------
     auto eh = field("eh", false);
     CHK(psum_engine_field_create(e, &eh, &g1), PSUM_OK);
@@ -811,7 +826,7 @@ int main() {
         auto as = species("s", 2);
         auto apv = pvector("pv", 2);
         ALL_OK(psum_engine_grid_create(a, &ag), psum_engine_field_create(a, &ae, &ag), psum_engine_field_create(a, &ah, &ag),
-               psum_engine_particles_create(a, &as), psum_engine_particle_vector_create(a, &apv), psum_engine_save(a, "test_api_engine.mas"));
+               psum_engine_species_create(a, &as), psum_engine_particle_vector_create(a, &apv), psum_engine_save(a, "test_api_engine.mas"));
         forget(a);
         CHK(psum_engine_save(a, "/psum_no_such_dir/x.mas"), PSUM_ERR_IO);
         le(a); CHKS(err.message, "the file '/psum_no_such_dir/x.mas': the engine could not be saved: Error: invalid file path.");
@@ -843,6 +858,145 @@ int main() {
 
         CHK(psum_engine_save(c, nullptr) == PSUM_ERR_ARG && psum_engine_restore(nullptr) == NULL, 1);
         psum_engine_destroy(c); psum_engine_destroy(b); psum_engine_destroy(a);
+    }
+
+    // ---------------- species_import, particle_vector_import & species_insert with fused deposit ----------------
+    {
+        // refusals on psum_particles_import
+        const double bad_p[3] = {0.25, 0.5, 2.5}, bad_v[3] = {1.0, 2.0, 3.0};
+        psum_particles_import imp_bad_dim = { .count=1, .dim=2, .pos=bad_p, .vel=bad_v };
+        CHK(psum_engine_species_import(e, &ion, &imp_bad_dim, nullptr, nullptr), PSUM_ERR_ARG);
+        psum_particles_import imp_no_vel = { .count=1, .dim=1, .pos=bad_p, .vel=nullptr };
+        CHK(psum_engine_species_import(e, &ion, &imp_no_vel, nullptr, nullptr), PSUM_ERR_ARG);
+        psum_particles_import imp_unbound = { .count=1, .dim=1, .pos=bad_p, .vel=bad_v, .mass=bad_p };
+        CHK(psum_engine_species_import(e, &ion, &imp_unbound, nullptr, nullptr), PSUM_ERR_ARG);
+        CHK(psum_engine_species_import(e, &ion, nullptr, nullptr, nullptr), PSUM_ERR_ARG);
+        CHK(psum_engine_species_import(e, nullptr, &one_at_quarter, nullptr, nullptr), PSUM_ERR_ARG);
+        // zero-count import succeeds even with NULL arrays
+        psum_particles_import imp_empty = { .count=0, .dim=0 };
+        size_t acc = 77;
+        psum_opt_deposit_desc dep_q = { .species=nullptr, .field="rho", .e_id=0, .weight=nan, .kind=PSUM_DEPOSIT_CHARGE };
+        CHK(psum_engine_species_import(e, &ion, &imp_empty, &dep_q, &acc) == PSUM_OK && acc == 0, 1);
+        // bad deposit descriptor checks
+        psum_opt_deposit_desc dep_null = { .species=nullptr, .field=nullptr, .e_id=0, .weight=1.0, .kind=PSUM_DEPOSIT_CHARGE };
+        CHK(psum_engine_species_import(e, &ion, &one_at_quarter, &dep_null, &acc), PSUM_ERR_ARG);
+        psum_opt_deposit_desc dep_kind = { .species=nullptr, .field="rho", .e_id=0, .weight=nan, .kind=99 };
+        CHK(psum_engine_species_import(e, &ion, &one_at_quarter, &dep_kind, &acc), PSUM_ERR_ARG);
+        psum_opt_deposit_desc dep_host = { .species=nullptr, .field="eh", .e_id=0, .weight=1.0, .kind=PSUM_DEPOSIT_CHARGE };
+        CHK(psum_engine_species_import(e, &ion, &one_at_quarter, &dep_host, &acc), PSUM_ERR_ARG);
+        psum_opt_deposit_desc dep_wrong_sp = { .species="other", .field="rho", .e_id=0, .weight=1.0, .kind=PSUM_DEPOSIT_CHARGE };
+        CHK(psum_engine_species_import(e, &ion, &one_at_quarter, &dep_wrong_sp, &acc), PSUM_ERR_ARG);
+
+        // species_import + fused deposit: 2 in-grid (0.25, 0.5) + 1 out-of-grid (2.5) -> accepted = 2
+        auto imp_sp = species("imp_sp", 1);
+        imp_sp.has_global_charge = 1; imp_sp.global_charge = 2.0;
+        imp_sp.has_global_weight = 1; imp_sp.global_weight = 5.0;
+        CHK(psum_engine_species_create(e, &imp_sp), PSUM_OK);
+        CHK(psum_engine_field_set_zero(e, &rho), PSUM_OK);
+        psum_particles_import imp3 = { .count=3, .dim=1, .pos=bad_p, .vel=bad_v };
+        acc = 0;
+        CHK(psum_engine_species_import(e, &imp_sp, &imp3, &dep_q, &acc) == PSUM_OK && acc == 2, 1);
+        double total = 0.0;
+        CHK(psum_engine_field_reduce(e, &rho, PSUM_REDUCE_SUM, &total) == PSUM_OK && std::fabs(total - 20.0) < 1e-12, 1);   // 2 * (2.0 * 5.0)
+        CHK(psum_engine_species_count(e, &imp_sp, &count) == PSUM_OK && count == 2, 1);
+        // PSUM_DEPOSIT_COUNT: weight alone -> 2 * 5.0 = 10.0; also test empty-string deposit->species
+        CHK(psum_engine_field_set_zero(e, &rho), PSUM_OK);
+        psum_opt_deposit_desc dep_cnt = { .species="", .field="rho", .e_id=0, .weight=nan, .kind=PSUM_DEPOSIT_COUNT };
+        CHK(psum_engine_species_import(e, &imp_sp, &imp3, &dep_cnt, &acc) == PSUM_OK && acc == 2, 1);
+        CHK(psum_engine_field_reduce(e, &rho, PSUM_REDUCE_SUM, &total) == PSUM_OK && std::fabs(total - 10.0) < 1e-12, 1);
+        // matching non-empty deposit->species succeeds
+        psum_opt_deposit_desc dep_match = { .species="imp_sp", .field="rho", .e_id=0, .weight=1.0, .kind=PSUM_DEPOSIT_CHARGE };
+        CHK(psum_engine_species_import(e, &imp_sp, &imp_empty, &dep_match, &acc) == PSUM_OK && acc == 0, 1);
+
+        // particle_vector_import (host + device) & species_insert with fused deposit
+        auto pv_h = pvector("pv_h1", 1); pv_h.on_device = 0;
+        auto pv_d = pvector("pv_d1", 1); pv_d.on_device = 1;
+        CHK(psum_engine_particle_vector_create(e, &pv_h), PSUM_OK);
+        CHK(psum_engine_particle_vector_create(e, &pv_d), PSUM_OK);
+        CHK(psum_engine_particle_vector_import(e, &pv_h, &imp_bad_dim), PSUM_ERR_ARG);
+        CHK(psum_engine_particle_vector_import(e, &pv_h, &imp_unbound), PSUM_ERR_ARG);
+        CHK(psum_engine_particle_vector_import(e, &pv_h, &imp3), PSUM_OK);
+        CHK(psum_engine_particle_vector_import(e, &pv_d, &imp3), PSUM_OK);
+        // second import appends
+        CHK(psum_engine_particle_vector_import(e, &pv_d, &one_at_quarter), PSUM_OK);
+        CHK(psum_engine_particle_vector_count(e, &pv_h, &count) == PSUM_OK && count == 3, 1);
+        CHK(psum_engine_particle_vector_count(e, &pv_d, &count) == PSUM_OK && count == 4, 1);
+        // export round-trip from device particle_vector
+        double ex_p[4] = {}, ex_v[4] = {};
+        psum_particles_export pv_ex{}; pv_ex.pos = ex_p; pv_ex.vel = ex_v;
+        CHK(psum_engine_particle_vector_export(e, &pv_d, &pv_ex) == PSUM_OK && pv_ex.count == 4 && ex_p[0] == 0.25 && ex_p[3] == 0.25 && ex_v[2] == 3.0, 1);
+        // species_insert + fused deposit from HOST particle_vector (2 of 3 in-grid -> charge 20.0)
+        CHK(psum_engine_field_set_zero(e, &rho), PSUM_OK);
+        acc = 0;
+        CHK(psum_engine_species_insert(e, &imp_sp, &pv_h, &dep_q, &acc) == PSUM_OK && acc == 2, 1);
+        CHK(psum_engine_field_reduce(e, &rho, PSUM_REDUCE_SUM, &total) == PSUM_OK && std::fabs(total - 20.0) < 1e-12, 1);
+        // species_insert + fused deposit from DEVICE particle_vector (3 of 4 in-grid -> count 15.0)
+        CHK(psum_engine_field_set_zero(e, &rho), PSUM_OK);
+        acc = 0;
+        CHK(psum_engine_species_insert(e, &imp_sp, &pv_d, &dep_cnt, &acc) == PSUM_OK && acc == 3, 1);
+        CHK(psum_engine_field_reduce(e, &rho, PSUM_REDUCE_SUM, &total) == PSUM_OK && std::fabs(total - 15.0) < 1e-12, 1);
+        CHK(psum_engine_species_count(e, &imp_sp, &count) == PSUM_OK && count == 9, 1);   // 2 + 2 + 2 + 3
+        // species_insert deposit refusal (missing constants on bare, mismatched deposit->species)
+        acc = 99;
+        CHK(psum_engine_species_insert(e, &bare, &pv_d, &dep_q, &acc) == E(ARG, SPECIES) && acc == 0, 1);
+        acc = 99;
+        CHK(psum_engine_species_insert(e, &imp_sp, &pv_d, &dep_wrong_sp, &acc) == PSUM_ERR_ARG && acc == 0, 1);
+
+        // leave_buffer check: incompatible pre-existing host / wrong-dim vector is refused with CONFLICT_TYPE;
+        // compatible pre-existing device vector (even created before the species) is reused and can be inserted directly
+        auto lb_host = pvector("lb_bad_h_leave_buffer", 1); lb_host.on_device = 0;
+        auto lb_bad_h = species("lb_bad_h", 1);
+        CHK(psum_engine_particle_vector_create(e, &lb_host), PSUM_OK);
+        CHK(psum_engine_species_create(e, &lb_bad_h), PSUM_OK);
+        psum_opt_drift_desc lb_drift = { .species="lb_bad_h", .dt=0.1, .e_id=0, .deposit_field=nullptr, .deposit_weight=nan };
+        CHK(psum_engine_drift(e, &lb_drift), E(CONFLICT_TYPE, PARTICLE_VECTOR));
+        psum_opt_leapfrog_desc lb_leap = { .species="lb_bad_h", .e_field="e1", .e_id=PSUM_E_DIRECT_CARTESIAN, .dt=0.1, .deposit_field=nullptr, .q_m=1.0, .deposit_weight=nan };
+        CHK(psum_engine_leapfrog(e, &lb_leap), E(CONFLICT_TYPE, PARTICLE_VECTOR));
+
+        auto lb_wdim = pvector("lb_bad_d_leave_buffer", 2); lb_wdim.on_device = 1;
+        auto lb_bad_d = species("lb_bad_d", 1);
+        CHK(psum_engine_particle_vector_create(e, &lb_wdim), PSUM_OK);
+        CHK(psum_engine_species_create(e, &lb_bad_d), PSUM_OK);
+        lb_drift.species = "lb_bad_d";
+        CHK(psum_engine_drift(e, &lb_drift), E(CONFLICT_TYPE, PARTICLE_VECTOR));
+
+        // compatible device leave_buffer created BEFORE the species itself: reused on push, readable via its descriptor, insertable
+        auto lb_ok_v = pvector("lb_ok_leave_buffer", 1); lb_ok_v.on_device = 1;
+        CHK(psum_engine_particle_vector_create(e, &lb_ok_v), PSUM_OK);
+        auto lb_ok_sp = species("lb_ok", 1);
+        CHK(psum_engine_species_create(e, &lb_ok_sp), PSUM_OK);
+        const double out_p[1] = {0.9}, out_v[1] = {5.0};
+        psum_particles_import imp_out = { .count=1, .dim=1, .pos=out_p, .vel=out_v };
+        CHK(psum_engine_species_import(e, &lb_ok_sp, &imp_out, nullptr, nullptr), PSUM_OK);
+        lb_leap.species = "lb_ok"; lb_leap.dt = 0.5;
+        CHK(psum_engine_leapfrog(e, &lb_leap), PSUM_OK);
+        CHK(psum_engine_particle_vector_count(e, &lb_ok_v, &count) == PSUM_OK && count == 1, 1);
+        auto lb_catch = species("lb_catch", 1);
+        CHK(psum_engine_species_create(e, &lb_catch), PSUM_OK);
+        acc = 0;
+        CHK(psum_engine_species_insert(e, &lb_catch, &lb_ok_v, nullptr, &acc) == PSUM_OK && acc == 1, 1);
+        CHK(psum_engine_species_count(e, &lb_catch, &count) == PSUM_OK && count == 1, 1);
+        // pos/vel-only append port (unified with optional deposit) works in default (unbound) universe
+        auto app_sp = species("app_sp", 1);
+        app_sp.has_global_charge = 1; app_sp.global_charge = 2.0;
+        app_sp.has_global_weight = 1; app_sp.global_weight = 5.0;
+        CHK(psum_engine_species_create(e, &app_sp), PSUM_OK);
+        acc = 0;
+        CHK(psum_engine_species_append(e, &app_sp, 1, quarter, at_rest, nullptr, &acc) == PSUM_OK && acc == 1, 1);
+        CHK(psum_engine_species_append(e, &app_sp, 2, bad_p, bad_v, nullptr, nullptr), PSUM_OK);
+        CHK(psum_engine_field_set_zero(e, &rho), PSUM_OK);
+        acc = 0;
+        CHK(psum_engine_species_append(e, &app_sp, 3, bad_p, bad_v, &dep_q, &acc) == PSUM_OK && acc == 2, 1);
+        CHK(psum_engine_field_reduce(e, &rho, PSUM_REDUCE_SUM, &total) == PSUM_OK && std::fabs(total - 20.0) < 1e-12, 1);
+        CHK(psum_engine_species_count(e, &app_sp, &count) == PSUM_OK && count == 5, 1);
+        acc = 99;
+        CHK(psum_engine_species_append(e, &bare, 1, quarter, at_rest, &dep_q, &acc) == E(ARG, SPECIES) && acc == 0, 1);
+        // PSUM_FACE_* constants match 1D/2D/3D face ordering
+        CHK(PSUM_FACE_1D_L == 0 && PSUM_FACE_1D_R == 1
+            && PSUM_FACE_2D_N == 0 && PSUM_FACE_2D_S == 1 && PSUM_FACE_2D_E == 2 && PSUM_FACE_2D_W == 3
+            && PSUM_FACE_3D_XPOS == 0 && PSUM_FACE_3D_XNEG == 1
+            && PSUM_FACE_3D_YPOS == 2 && PSUM_FACE_3D_YNEG == 3
+            && PSUM_FACE_3D_ZPOS == 4 && PSUM_FACE_3D_ZNEG == 5, 1);
     }
 
     // ---------------- the universe as this build is: the export refusals above rest on it ----------------

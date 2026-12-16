@@ -32,7 +32,7 @@ int main(int argc, char** argv) {
     psum_engine_poisson_set_bc_value(eng, PSUM_POISSON_2D_AXISYMMETRIC, 0, 0.0);
     psum_engine_poisson_set_bc_value(eng, PSUM_POISSON_2D_AXISYMMETRIC, 2, 0.0);
     psum_engine_poisson_set_bc_value(eng, PSUM_POISSON_2D_AXISYMMETRIC, 3, 0.0);
-    psum_obj_species_desc cloud = { .name="cloud", .dim=3, .has_global_mass=0, .global_mass=0, .has_global_charge=0, .global_charge=0, .has_global_weight=0, .global_weight=0 }; psum_engine_particles_create(eng, &cloud);
+    psum_obj_species_desc cloud = { .name="cloud", .dim=3, .has_global_mass=0, .global_mass=0, .has_global_charge=0, .global_charge=0, .has_global_weight=0, .global_weight=0 }; psum_engine_species_create(eng, &cloud);
 
     std::mt19937_64 rng(20261118);
     std::uniform_real_distribution<double> u(-r0, r0);
@@ -45,12 +45,15 @@ int main(int argc, char** argv) {
         pos[3 * made] = x, pos[3 * made + 1] = y, pos[3 * made + 2] = z;
         made++;
     }
-    psum_engine_particles_append_n(eng, &cloud, Np, pos, vel);
+    {
+      psum_particles_import imp = { .count=size_t(Np), .dim=3, .pos=pos, .vel=vel };
+      psum_engine_species_import(eng, &cloud, &imp, NULL, NULL); 
+    }
 
     for (int step = 0; step < steps; step++) {
         psum_engine_field_set_zero(eng, &U);
         { psum_opt_deposit_desc d = { .species="cloud", .field="U", .e_id=PSUM_E_DIRECT_AXISYM, .weight=qi }; psum_engine_deposit(eng, &d); }
-        psum_engine_deposit_to_density(eng, &U, PSUM_GEOMETRY_AXISYMMETRIC, PSUM_BOUNDARY_HALF_VOLUME, eps_lib);
+        psum_engine_field_deposit_to_density(eng, &U, PSUM_GEOMETRY_AXISYMMETRIC, PSUM_BOUNDARY_HALF_VOLUME, eps_lib);
         psum_engine_poisson_solve(eng, PSUM_POISSON_2D_AXISYMMETRIC, &U, &phi);
         { psum_opt_leapfrog_desc d = { .species="cloud", .e_field="phi", .e_id=PSUM_E_GRADIENT_AXISYM, .dt=dt, .deposit_field="U", .q_m=1.0, .deposit_weight=0.0 }; psum_engine_leapfrog(eng, &d); }
     }

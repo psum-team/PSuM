@@ -33,8 +33,8 @@ int main(int argc, char** argv) {
     psum_obj_field_desc hq = { .name="hq", .on_device=0, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE }; psum_engine_field_create(e, &hq, &g);
     psum_obj_field_desc hphi = { .name="hphi", .on_device=0, .quantity_size=1, .scalar_kind=PSUM_SCALAR_DOUBLE }; psum_engine_field_create(e, &hphi, &g);
 
-    psum_obj_species_desc sp_e = { .name="e", .dim=1, .has_global_mass=0, .global_mass=0, .has_global_charge=0, .global_charge=0, .has_global_weight=0, .global_weight=0 }; psum_engine_particles_create(e, &sp_e);
-    psum_obj_species_desc sp_i = { .name="i", .dim=1, .has_global_mass=0, .global_mass=0, .has_global_charge=0, .global_charge=0, .has_global_weight=0, .global_weight=0 }; psum_engine_particles_create(e, &sp_i);
+    psum_obj_species_desc sp_e = { .name="e", .dim=1, .has_global_mass=0, .global_mass=0, .has_global_charge=0, .global_charge=0, .has_global_weight=0, .global_weight=0 }; psum_engine_species_create(e, &sp_e);
+    psum_obj_species_desc sp_i = { .name="i", .dim=1, .has_global_mass=0, .global_mass=0, .has_global_charge=0, .global_charge=0, .has_global_weight=0, .global_weight=0 }; psum_engine_species_create(e, &sp_i);
 
     const int bc[2] = {PSUM_BC_DIRICHLET, PSUM_BC_DIRICHLET};
     { psum_opt_poisson_desc d = { .solver_kind=PSUM_POISSON_1D, .bc_kinds=bc, .robin_center=NULL, .grid="g", .backend="native", .options=NULL, .epsilon=8.854e-12 };
@@ -47,7 +47,7 @@ int main(int argc, char** argv) {
     size_t dead_e = 0, dead_i = 0;
 
     for (long iter = 0; iter < iters; iter++) {
-        psum_engine_deposit_to_density(e, &q, PSUM_GEOMETRY_CARTESIAN, PSUM_BOUNDARY_HALF_VOLUME, q_e);
+        psum_engine_field_deposit_to_density(e, &q, PSUM_GEOMETRY_CARTESIAN, PSUM_BOUNDARY_HALF_VOLUME, q_e);
         psum_engine_field_copy(e, &hq, &q);
         psum_engine_poisson_solve(e, PSUM_POISSON_1D, &hq, &hphi);
         psum_engine_field_copy(e, &phi, &hphi);
@@ -73,20 +73,22 @@ int main(int argc, char** argv) {
                 N -= 1.0;
                 if (!((double)std::rand() / RAND_MAX < N)) break;
             }
-            if (!xbuf.empty())
-                psum_engine_particles_append_n(e, grp, xbuf.size(), xbuf.data(), vbuf.data());
+            if (!xbuf.empty()) {
+                psum_particles_import imp = { .count=xbuf.size(), .dim=1, .pos=xbuf.data(), .vel=vbuf.data() };
+                psum_engine_species_import(e, grp, &imp, NULL, NULL);
+            }
         };
         inject(&sp_i, Ti, mass_ar);
         inject(&sp_e, Te, mass_ele);
 
         size_t ne_n = 0, ni_n = 0;
-        psum_engine_particles_count(e, &sp_e, &ne_n);
-        psum_engine_particles_count(e, &sp_i, &ni_n);
+        psum_engine_species_count(e, &sp_e, &ne_n);
+        psum_engine_species_count(e, &sp_i, &ni_n);
         if (ne_n < 0.8 * (ne_n + dead_e) && ne_n > 2000) {
-            psum_engine_particles_compress(e, &sp_e); dead_e = 0;
+            psum_engine_species_compress(e, &sp_e); dead_e = 0;
         }
         if (ni_n < 0.8 * (ni_n + dead_i) && ni_n > 2000) {
-            psum_engine_particles_compress(e, &sp_i); dead_i = 0;
+            psum_engine_species_compress(e, &sp_i); dead_i = 0;
         }
     }
 

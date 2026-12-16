@@ -26,14 +26,44 @@ namespace psum_runtime {
     template <typename T> struct is_device_vector : std::false_type {};
     template <typename T> struct is_device_vector<psum::particle_container::device_vector<T>> : std::true_type {};
 
-    // the array of `out` that asks for a property these particles do not carry, or null when there is none
-    template <typename Particle>
-    inline const char* unbound_property(const psum_particles_export& out) {
-        if (out.mass && !Particle::template contains<pt::mass>()) return "mass";
-        if (out.charge && !Particle::template contains<pt::charge>()) return "charge";
-        if (out.weight && !Particle::template contains<pt::weight>()) return "weight";
-        if (out.random_seed && !Particle::template contains<pt::random_seed>()) return "random_seed";
+    // the array of `out` / `in` that asks for a property these particles do not carry, or null when there is none
+    template <typename Particle, typename Io>
+    inline const char* unbound_property(const Io& io) {
+        if (io.mass && !Particle::template contains<pt::mass>()) return "mass";
+        if (io.charge && !Particle::template contains<pt::charge>()) return "charge";
+        if (io.weight && !Particle::template contains<pt::weight>()) return "weight";
+        if (io.random_seed && !Particle::template contains<pt::random_seed>()) return "random_seed";
         return nullptr;
+    }
+
+    // when count > 0, the required array that `in` left NULL, or null when complete
+    template <typename Particle>
+    inline const char* missing_import_property(const psum_particles_import& in) {
+        if (in.count == 0) return nullptr;
+        if (!in.pos) return "pos";
+        if (!in.vel) return "vel";
+        if constexpr (Particle::template contains<pt::mass>()) { if (!in.mass) return "mass"; }
+        if constexpr (Particle::template contains<pt::charge>()) { if (!in.charge) return "charge"; }
+        if constexpr (Particle::template contains<pt::weight>()) { if (!in.weight) return "weight"; }
+        if constexpr (Particle::template contains<pt::random_seed>()) { if (!in.random_seed) return "random_seed"; }
+        return nullptr;
+    }
+
+    template <typename Particle>
+    inline std::vector<Particle> build_particles(const psum_particles_import& in) {
+        constexpr int dim = particle_dim_v<Particle>;
+        std::vector<Particle> out(in.count);
+        for (size_t k = 0; k < in.count; k++) {
+            for (int i = 0; i < dim; i++) {
+                psum::tag::get<pt::position>(out[k])[i] = in.pos[k * dim + i];
+                psum::tag::get<pt::velocity>(out[k])[i] = in.vel[k * dim + i];
+            }
+            if constexpr (Particle::template contains<pt::mass>()) psum::tag::get<pt::mass>(out[k]) = in.mass[k];
+            if constexpr (Particle::template contains<pt::charge>()) psum::tag::get<pt::charge>(out[k]) = in.charge[k];
+            if constexpr (Particle::template contains<pt::weight>()) psum::tag::get<pt::weight>(out[k]) = in.weight[k];
+            if constexpr (Particle::template contains<pt::random_seed>()) psum::tag::get<pt::random_seed>(out[k]) = in.random_seed[k];
+        }
+        return out;
     }
 
     // the particles of `host` that `valid` accepts, into the arrays of `out` that are not NULL; count and dim always
@@ -193,9 +223,30 @@ namespace psum_runtime {
             return PSUM_OK;
         }
         // the vector named `name`, all of it
-        status get_all(failure& f, const char* name, psum_particles_export* out) {
+        status export_all(failure& f, const char* name, psum_particles_export* out) {
             if (!name || !out) return report(f, PSUM_ERR_ARG, "name or out");
             return dispatch(name, f, [&](auto, auto& v) { return export_vector(v, out, [](const auto&) { return true; }); });
+        }
+
+        status import_particles(failure& f, const char* name, const psum_particles_import& in) {
+            if (!name) return report(f, PSUM_ERR_ARG, "name");
+            return dispatch(name, f, [&](auto, auto& v) -> status {
+                using Vector = std::remove_cvref_t<decltype(v)>;
+                using Particle = typename Vector::value_type;
+                if (in.count == 0) {
+                    if constexpr (is_device_vector<Vector>::value) (void)v.size(); // may throw overflow here
+                    return PSUM_OK;
+                }
+                std::vector<Particle> host = build_particles<Particle>(in);
+                if constexpr (is_device_vector<Vector>::value) {
+                    const size_t old = v.size();
+                    v.resize(old + host.size());
+                    q_.memcpy(v.data() + old, host.data(), host.size() * sizeof(Particle)).wait();
+                } else {
+                    v.insert(v.end(), host.begin(), host.end());
+                }
+                return PSUM_OK;
+            });
         }
 
         // ---------------- load by mas ----------------

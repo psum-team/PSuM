@@ -65,8 +65,11 @@ static int dielectric_charge_case(const std::string& dir, int dim, int op, std::
     if (r == PSUM_OK) r = psum_engine_field_fill(e, &E, 0.0);
     if (r == PSUM_OK) r = psum_engine_field_set_zero(e, &free_q);
     if (r == PSUM_OK) r = psum_engine_field_set_zero(e, &dep_q);
-    if (r == PSUM_OK) r = psum_engine_particles_create(e, &electron);
-    if (r == PSUM_OK) r = psum_engine_particles_append_n(e, &electron, N, pos.data(), vel.data());
+    if (r == PSUM_OK) r = psum_engine_species_create(e, &electron);
+    {
+        psum_particles_import imp = { .count=size_t(N), .dim=dim, .pos=pos.data(), .vel=vel.data() };
+        if (r == PSUM_OK) r = psum_engine_species_import(e, &electron, &imp, NULL, NULL);
+    }
     if (r == PSUM_OK) r = psum_engine_population_register(e, &electron, populations, 1);
     if (r == PSUM_OK) r = psum_engine_particle_boundary_init(e, &boundary);
     if (r != PSUM_OK) {
@@ -86,7 +89,7 @@ static int dielectric_charge_case(const std::string& dir, int dim, int op, std::
         psum_engine_field_set_zero(e, &free_q);
         r = op == 0 ? psum_engine_drift(e, &drift) : psum_engine_leapfrog(e, &leapfrog);
         if (r != PSUM_OK) { fails++; std::printf("  step %d: push -> %d\n", step, r); break; }
-        psum_engine_particles_count(e, &electron, &flying);
+        psum_engine_species_count(e, &electron, &flying);
         psum_engine_field_reduce(e, &free_q, PSUM_REDUCE_SUM, &q_free);
         psum_engine_field_reduce(e, &dep_q, PSUM_REDUCE_SUM, &q_dep);
         psum_engine_material_collected_get(e, 0, -1, &entry);
@@ -148,9 +151,12 @@ static int record_charge_case(const std::string& dir, int dim, int op, const std
     if (r == PSUM_OK) r = psum_engine_field_fill(e, &E, 0.0);
     if (r == PSUM_OK) r = psum_engine_field_set_zero(e, &free_q);
     if (r == PSUM_OK) r = psum_engine_field_set_zero(e, &dep_q);
-    if (r == PSUM_OK) r = psum_engine_particles_create(e, &electron);
-    if (r == PSUM_OK) r = psum_engine_particles_create(e, &kept_e);
-    if (r == PSUM_OK) r = psum_engine_particles_append_n(e, &electron, N, pos.data(), vel.data());
+    if (r == PSUM_OK) r = psum_engine_species_create(e, &electron);
+    if (r == PSUM_OK) r = psum_engine_species_create(e, &kept_e);
+    {
+        psum_particles_import imp = { .count=size_t(N), .dim=dim, .pos=pos.data(), .vel=vel.data() };
+        if (r == PSUM_OK) r = psum_engine_species_import(e, &electron, &imp, NULL, NULL);
+    }
     if (r == PSUM_OK) r = psum_engine_population_register(e, &electron, populations, 1);
     if (r == PSUM_OK) r = psum_engine_particle_boundary_init(e, &boundary);
     if (r == PSUM_OK) r = psum_engine_particle_vector_desc_get(e, "met", &met);   // the record's vector: what met it in the push before
@@ -172,14 +178,14 @@ static int record_charge_case(const std::string& dir, int dim, int op, const std
         r = op == 0 ? psum_engine_drift(e, &drift) : psum_engine_leapfrog(e, &leapfrog);
         if (r != PSUM_OK) { fails++; std::printf("  step %d: push -> %d\n", step, r); break; }
         // what the record kept in this push joins the electrons it keeps so far; the deposit of all of them is made anew
-        r = psum_engine_species_insert(e, &kept_e, &met);
+        r = psum_engine_species_insert(e, &kept_e, &met, NULL, NULL);
         if (r == PSUM_OK) r = psum_engine_particle_vector_clear(e, &met);
         if (r == PSUM_OK) psum_engine_field_set_zero(e, &dep_q);
         if (r == PSUM_OK) r = psum_engine_deposit(e, &deposit);
         if (r != PSUM_OK) { fails++; std::printf("  step %d: the deposit of the kept electrons -> %d\n", step, r); break; }
 
-        psum_engine_particles_count(e, &electron, &flying);
-        psum_engine_particles_count(e, &kept_e, &kept);
+        psum_engine_species_count(e, &electron, &flying);
+        psum_engine_species_count(e, &kept_e, &kept);
         psum_engine_field_reduce(e, &free_q, PSUM_REDUCE_SUM, &q_free);
         psum_engine_field_reduce(e, &dep_q, PSUM_REDUCE_SUM, &q_dep);
         psum_engine_material_collected_get(e, 0, -1, &entry);
