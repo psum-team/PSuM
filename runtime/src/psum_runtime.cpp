@@ -114,6 +114,12 @@ int psum_engine_field_deposit_to_density(psum_engine_t engine, const psum_obj_fi
     return PSUM_ENG.checked([&] { return PSUM_ENG.field_deposit_to_density(field, geometry, boundary, scale); });
 }
 
+int psum_engine_field_potential_to_e(psum_engine_t engine, const psum_obj_field_desc* phi,
+                                     const psum_obj_field_desc* e_field, const int* boundary_kinds) {
+    if (!engine) return PSUM_ERR_ARG;
+    return PSUM_ENG.checked([&] { return PSUM_ENG.field_potential_to_e(phi, e_field, boundary_kinds); });
+}
+
 int psum_engine_particle_boundary_init(psum_engine_t engine, const psum_opt_particle_boundary_set_desc* set) {
     if (!engine) return PSUM_ERR_ARG;
     return PSUM_ENG.checked([&] { return PSUM_ENG.material_init(set); });

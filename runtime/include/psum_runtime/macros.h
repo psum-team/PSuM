@@ -36,6 +36,8 @@ enum { PSUM_FACE_3D_XPOS = 0, PSUM_FACE_3D_XNEG = 1,
 enum { PSUM_GEOMETRY_CARTESIAN = 0, PSUM_GEOMETRY_AXISYMMETRIC = 1 };
 /* consider the incomplete volume of element on the edge or not  */
 enum { PSUM_BOUNDARY_FULL_VOLUME = 0, PSUM_BOUNDARY_HALF_VOLUME = 1 };
+/* per-face boundary handling for potential-to-E-field central difference (indexed by PSUM_FACE_*) */
+enum { PSUM_DIFF_ONE_SIDED_1ST = 0, PSUM_DIFF_ONE_SIDED_2ND = 1, PSUM_DIFF_PERIODIC = 2, PSUM_DIFF_SYMMETRIC = 3 };
 /* how a field reduce folds its nodes: one number per component */
 enum { PSUM_REDUCE_SUM = 0, PSUM_REDUCE_MAX = 1, PSUM_REDUCE_MIN = 2 };
 

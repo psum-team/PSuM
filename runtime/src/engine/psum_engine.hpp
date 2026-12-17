@@ -155,6 +155,54 @@ namespace psum_runtime {
                 return fail_.report(PSUM_ERR_ARG, "geometry has to be a PSUM_GEOMETRY_* kind and boundary a PSUM_BOUNDARY_* kind");
             return judged(d, [&] { return field_operation_.deposit_to_density(fail_, d->name, geometry == PSUM_GEOMETRY_AXISYMMETRIC, boundary == PSUM_BOUNDARY_HALF_VOLUME, scale); });
         }
+        int field_potential_to_e(const psum_obj_field_desc* phi, const psum_obj_field_desc* e_field, const int* boundary_kinds) {
+            int r = judge(phi);
+            if (!r) r = judge(e_field);
+            if (r) return r;
+            if (std::strcmp(phi->name, e_field->name) == 0)
+                return fail_.report(PSUM_ERR_ARG, "phi and e_field must be distinct fields");
+            if (phi->quantity_size != 1)
+                return fail_.report(PSUM_ERR_ARG, "phi has to be a scalar field (quantity_size == 1)");
+            if (e_field->dim != phi->dim)
+                return fail_.report(PSUM_ERR_ARG, "phi and e_field must have the same dimension");
+            if (e_field->quantity_size < phi->dim)
+                return fail_.report(PSUM_ERR_ARG, "e_field quantity_size must be at least phi's dimension");
+            for (int d = 0; d < phi->dim; d++) {
+                if (phi->node_counts[d] != e_field->node_counts[d]
+                    || phi->lower[d] != e_field->lower[d]
+                    || phi->upper[d] != e_field->upper[d])
+                    return fail_.report(PSUM_ERR_ARG, "phi and e_field must share the same grid geometry");
+            }
+            std::array<int, 3> lo_bc{ PSUM_DIFF_ONE_SIDED_1ST, PSUM_DIFF_ONE_SIDED_1ST, PSUM_DIFF_ONE_SIDED_1ST };
+            std::array<int, 3> hi_bc{ PSUM_DIFF_ONE_SIDED_1ST, PSUM_DIFF_ONE_SIDED_1ST, PSUM_DIFF_ONE_SIDED_1ST };
+            if (boundary_kinds) {
+                for (int b = 0; b < 2 * phi->dim; b++) {
+                    if (boundary_kinds[b] < PSUM_DIFF_ONE_SIDED_1ST || boundary_kinds[b] > PSUM_DIFF_SYMMETRIC)
+                        return fail_.report(PSUM_ERR_ARG, "boundary_kinds entries must be PSUM_DIFF_* values");
+                }
+                if (phi->dim == 1) {
+                    lo_bc[0] = boundary_kinds[PSUM_FACE_1D_L];
+                    hi_bc[0] = boundary_kinds[PSUM_FACE_1D_R];
+                } else if (phi->dim == 2) {
+                    lo_bc[0] = boundary_kinds[PSUM_FACE_2D_W];
+                    hi_bc[0] = boundary_kinds[PSUM_FACE_2D_E];
+                    lo_bc[1] = boundary_kinds[PSUM_FACE_2D_S];
+                    hi_bc[1] = boundary_kinds[PSUM_FACE_2D_N];
+                } else {
+                    lo_bc[0] = boundary_kinds[PSUM_FACE_3D_XNEG];
+                    hi_bc[0] = boundary_kinds[PSUM_FACE_3D_XPOS];
+                    lo_bc[1] = boundary_kinds[PSUM_FACE_3D_YNEG];
+                    hi_bc[1] = boundary_kinds[PSUM_FACE_3D_YPOS];
+                    lo_bc[2] = boundary_kinds[PSUM_FACE_3D_ZNEG];
+                    hi_bc[2] = boundary_kinds[PSUM_FACE_3D_ZPOS];
+                }
+                for (int d = 0; d < phi->dim; d++) {
+                    if ((lo_bc[d] == PSUM_DIFF_PERIODIC) != (hi_bc[d] == PSUM_DIFF_PERIODIC))
+                        return fail_.report(PSUM_ERR_ARG, "PSUM_DIFF_PERIODIC must be set on both faces of an axis");
+                }
+            }
+            return field_operation_.potential_to_e(fail_, phi->name, e_field->name, lo_bc, hi_bc);
+        }
 
         // the field as one block (nodes x quantity_size doubles, nodes in C order)
         int field_get_block(const psum_obj_field_desc* d, double* out) {

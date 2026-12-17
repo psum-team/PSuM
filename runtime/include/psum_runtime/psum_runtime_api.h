@@ -346,6 +346,8 @@ int psum_engine_field_reduce(psum_engine_t engine, const psum_obj_field_desc* fi
 
 /* deposited charge -> density: v *= scale / cell measure. geometry: PSUM_GEOMETRY_*; boundary: PSUM_BOUNDARY_* */
 int psum_engine_field_deposit_to_density(psum_engine_t engine, const psum_obj_field_desc* field, int geometry, int boundary, double scale);
+/* E = -grad(phi) by central difference; boundary_kinds has 2*dim PSUM_DIFF_* entries indexed by PSUM_FACE_* (NULL: all ONE_SIDED_1ST) */
+int psum_engine_field_potential_to_e(psum_engine_t engine, const psum_obj_field_desc* phi, const psum_obj_field_desc* e_field, const int* boundary_kinds);
 /* volume integral per component, same node volume like psum_engine_field_deposit_to_density */
 int psum_engine_field_integral(psum_engine_t engine, const psum_obj_field_desc* field, int geometry, int boundary, double* out);
 

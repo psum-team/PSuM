@@ -228,6 +228,7 @@ mas 文件是 PSuM 自己的归档格式，一个文件里可以放多个带名�
 | `psum_engine_field_reduce(e, &f, op, out)` | 对所有节点求和、最大值或最小值（`PSUM_REDUCE_SUM` / `MAX` / `MIN`），每个分量一个结果 |
 | `psum_engine_field_integral(e, &f, geometry, boundary, out)` | 体积积分，每个分量一个结果。体积的算法与下面 `psum_engine_field_deposit_to_density` 的相同 |
 | `psum_engine_field_deposit_to_density(e, &f, geometry, boundary, scale)` | 沉积量转密度，见下 |
+| `psum_engine_field_potential_to_e(e, &phi, &e_field, boundary_kinds)` | 中心差分求电场 $E = -\nabla\phi$，见下 |
 
 `axpby` 和 `copy` 要求两个场的维度、分量数、节点总数相同。主机场和设备场可以混用。注意它们只比节点总数，不要求网格完全相同。
 
@@ -235,6 +236,13 @@ mas 文件是 PSuM 自己的归档格式，一个文件里可以放多个带名�
 
 - `geometry`：`PSUM_GEOMETRY_CARTESIAN` 是笛卡尔坐标；`PSUM_GEOMETRY_AXISYMMETRIC` 是轴对称，只能用于 2 维场，体积里含 2πr 因子。
 - `boundary`：`PSUM_BOUNDARY_FULL_VOLUME` 给边界上的节点整个格子的体积；`PSUM_BOUNDARY_HALF_VOLUME` 给半个。它只影响边界上的节点。
+
+`psum_engine_field_potential_to_e` 用于动量守恒 PIC，由标量电势场 `phi`（`quantity_size == 1`）按二阶中心差分计算电场 `e_field`（须与 `phi` 同网格几何、`quantity_size >= dim`，如 2 维可写 `QS = 2` 或 `QS = 3`，超出维度的分量置 0；不可同名原地别名；支持主机/设备场）。`boundary_kinds` 为长度 `2 * dim` 的数组，下标按 `PSUM_FACE_*`（传 `NULL` 表示全部面用一阶单侧差分）：
+
+- `PSUM_DIFF_ONE_SIDED_1ST`：一阶单侧差分（默认）。
+- `PSUM_DIFF_ONE_SIDED_2ND`：二阶单侧差分（仅 1 个格子时退化为一阶）。
+- `PSUM_DIFF_PERIODIC`：周期中心差分，端节点跨重叠端点差分且 $E(0) = E(N)$；同一轴的两面须成对指定。
+- `PSUM_DIFF_SYMMETRIC`：镜像对称，法向电场置 0（适用于 2 维轴对称 `PSUM_FACE_2D_S` 轴面与齐次 Neumann 对称面）。
 
 #### 读取与写出
 

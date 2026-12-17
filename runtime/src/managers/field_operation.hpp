@@ -498,6 +498,120 @@ namespace psum_runtime {
             return through(y_name, x_name, fail, [&](auto& y, auto& x) { return axpby_elementwise(y, x, a, b); });
         }
 
+        // E = -grad(phi) at node `i` by central difference with per-axis boundary kinds (lo_bc/hi_bc: PSUM_DIFF_*)
+        template <int Dim, typename DstValue, typename DstScalar, typename ReadPhi>
+        static void diff_node(size_t i, DstValue& v, const std::array<int, Dim>& ncells,
+                              const std::array<size_t, Dim>& stride, const std::array<double, Dim>& inv_dx,
+                              const std::array<int, Dim>& lo_bc, const std::array<int, Dim>& hi_bc,
+                              const ReadPhi& phi_at) {
+            std::array<int, Dim> n{};
+            size_t rem = i;
+            for (int d = Dim - 1; d >= 0; d--) {
+                const size_t nn = size_t(ncells[d] + 1);
+                n[d] = int(rem % nn);
+                rem /= nn;
+            }
+            for (int d = 0; d < Dim; d++) {
+                const int N = ncells[d];
+                const int idx = n[d];
+                const size_t s = stride[d];
+                const double inv_h = inv_dx[d];
+                double ed = 0.0;
+                if (idx > 0 && idx < N) {
+                    ed = -0.5 * (phi_at(i + s) - phi_at(i - s)) * inv_h;
+                } else if (idx == 0) {
+                    const int bc = lo_bc[d];
+                    if (bc == PSUM_DIFF_SYMMETRIC) {
+                        ed = 0.0;
+                    } else if (bc == PSUM_DIFF_PERIODIC) {
+                        ed = (N >= 2) ? (-0.5 * (phi_at(i + s) - phi_at(i + size_t(N - 1) * s)) * inv_h) : 0.0;
+                    } else if (bc == PSUM_DIFF_ONE_SIDED_2ND && N >= 2) {
+                        ed = -0.5 * (-3.0 * phi_at(i) + 4.0 * phi_at(i + s) - phi_at(i + 2 * s)) * inv_h;
+                    } else {
+                        ed = -(phi_at(i + s) - phi_at(i)) * inv_h;
+                    }
+                } else {
+                    const int bc = hi_bc[d];
+                    if (bc == PSUM_DIFF_SYMMETRIC) {
+                        ed = 0.0;
+                    } else if (bc == PSUM_DIFF_PERIODIC) {
+                        ed = (N >= 2) ? (-0.5 * (phi_at(i - size_t(N - 1) * s) - phi_at(i - s)) * inv_h) : 0.0;
+                    } else if (bc == PSUM_DIFF_ONE_SIDED_2ND && N >= 2) {
+                        ed = -0.5 * (3.0 * phi_at(i) - 4.0 * phi_at(i - s) + phi_at(i - 2 * s)) * inv_h;
+                    } else {
+                        ed = -(phi_at(i) - phi_at(i - s)) * inv_h;
+                    }
+                }
+                if constexpr (std::is_arithmetic_v<DstValue>) v = DstScalar(ed);
+                else v[d] = DstScalar(ed);
+            }
+            if constexpr (!std::is_arithmetic_v<DstValue>) {
+                for (int c = Dim; c < int(v.size()); c++) v[c] = DstScalar(0);
+            }
+        }
+
+        template <typename DField, typename SField>
+        static status potential_to_e_elementwise(DField& dst, SField& src,
+                                                 const std::array<int, 3>& lo_bc3,
+                                                 const std::array<int, 3>& hi_bc3) {
+            using D = std::remove_cvref_t<DField>;
+            using S = std::remove_cvref_t<SField>;
+            if constexpr (D::Dimension != S::Dimension || S::QuantitySize != 1 || D::QuantitySize < D::Dimension) {
+                return PSUM_ERR_ARG;
+            } else {
+                constexpr int Dim = D::Dimension;
+                const auto& g = src.getGrid();
+                const std::array<int, Dim> ncells = g.get_cell_num();
+                const std::array<double, Dim> inv_dx = g.get_deltas_r();
+                std::array<size_t, Dim> stride{};
+                std::array<int, Dim> lo_bc{}, hi_bc{};
+                for (int d = 0; d < Dim; d++) {
+                    lo_bc[d] = lo_bc3[d];
+                    hi_bc[d] = hi_bc3[d];
+                }
+                stride[Dim - 1] = 1;
+                for (int d = Dim - 2; d >= 0; d--) stride[d] = stride[d + 1] * size_t(ncells[d + 1] + 1);
+
+                if constexpr (!is_host_field<D>::value && !is_host_field<S>::value) {
+                    dst.for_each([&](sycl::handler& h) {
+                        auto s = src.get_access(h);
+                        return [=](size_t i, typename D::Value& v) {
+                            diff_node<Dim, typename D::Value, typename D::Scalar>(
+                                i, v, ncells, stride, inv_dx, lo_bc, hi_bc,
+                                [&](size_t idx) { return double(s(idx)); });
+                        };
+                    });
+                    return PSUM_OK;
+                } else if constexpr (is_host_field<D>::value) {
+                    const auto hs = host_view(src);
+                    dst.for_each([&](size_t i, typename D::Value& v) {
+                        diff_node<Dim, typename D::Value, typename D::Scalar>(
+                            i, v, ncells, stride, inv_dx, lo_bc, hi_bc,
+                            [&](size_t idx) { return double(hs[idx]); });
+                    });
+                    return PSUM_OK;
+                } else {
+                    const auto hs = host_view(src);
+                    std::vector<typename D::Value> hd(dst.size());
+                    for (size_t i = 0; i < hd.size(); i++) {
+                        diff_node<Dim, typename D::Value, typename D::Scalar>(
+                            i, hd[i], ncells, stride, inv_dx, lo_bc, hi_bc,
+                            [&](size_t idx) { return double(hs[idx]); });
+                    }
+                    dst.copy(hd);
+                    return PSUM_OK;
+                }
+            }
+        }
+
+        status potential_to_e(failure& fail, const char* phi_name, const char* e_name,
+                              const std::array<int, 3>& lo_bc, const std::array<int, 3>& hi_bc) {
+            if (!phi_name || !e_name) return null_argument(fail, "phi or e_field");
+            return through(e_name, phi_name, fail, [&](auto& dst, auto& src) {
+                return potential_to_e_elementwise(dst, src, lo_bc, hi_bc);
+            });
+        }
+
         template <int Order, typename Pos, typename Acc>
         static decltype(auto) value_at(const Pos& x, const Acc& acc) {
             if constexpr (Order == 0) return psum::field::interp_nearest(x, acc);
