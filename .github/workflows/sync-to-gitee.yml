@@ -1,0 +1,30 @@
+name: Sync to Gitee
+
+on:
+  push:
+    branches: [ "**" ]   # 监听所有分支推送
+    tags: [ "**" ]       # 监听所有 Tag 推送
+  delete:                # 监听分支或 Tag 删除
+  workflow_dispatch:     # 允许在 GitHub 网页端手动点击触发
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full git history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # 必须为 0，拉取完整历史记录和所有分支
+
+      - name: Push mirror to Gitee
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.GITEE_PRIVATE_KEY }}
+          GITEE_REPO: git@gitee.com:buaa_-jlpp/PSuM.git
+        run: |
+          mkdir -p ~/.ssh
+          echo "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan gitee.com >> ~/.ssh/known_hosts
+          git remote add gitee "$GITEE_REPO"
+          git push gitee --all --force
+          git push gitee --tags --force
